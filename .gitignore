@@ -1,0 +1,11 @@
+.work/
+out/
+__pycache__/
+*.py[cod]
+.venv/
+*.CFG
+*.RUN
+*.NEW
+*.BIN
+*.NLP
+*.zip
