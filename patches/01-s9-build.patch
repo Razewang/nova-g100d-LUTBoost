@@ -1,0 +1,228 @@
+diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
+--- a/developer/s9_bridge/arm.py
++++ b/developer/s9_bridge/arm.py
+@@ -3,13 +3,14 @@ import subprocess as sp,os,sys,re,json
+ here=Path(__file__).resolve().parent
+ os.chdir(here)
+ d=here/'arm';d.mkdir(exist_ok=True)
+-app=here.parent/'trial083/developer';sim=app/'simulator';up=here.parents[2]/'nova-main/developer/src';pc=here/'sim'
+-tool='D:/unirtos-toolchain/gcc-arm-none-eabi-10.2.1/bin/arm-none-eabi-'
+-cc=tool+'gcc.exe'
++app=here.parent;sim=app/'simulator';up=here.parents[2]/'nova-main/developer/src';pc=here/'sim'
++tool='arm-none-eabi-'
++cc=tool+'gcc'
+ def read(p):return p.read_text(encoding='utf8')
+ def save(p,s):p.write_text(s,encoding='utf8');return p
+ def make(name):
+- slots=32 if name=='standard' else (int(name[5:]) if name.startswith('cache') else 0)
++ film=name in ('film175','film175c')
++ slots=16 if film else 32 if name=='standard' else (int(name[5:]) if name.startswith('cache') else 0)
+  full=slots or name in ['menu','lean','trim']
+  lean=slots or name in ['lean','trim']
+  out=d/name;out.mkdir(exist_ok=True)
+@@ -19,6 +20,13 @@ def make(name):
+  for folder in [out,here,app/'src',pc,pc/'out',sim,sim/'out',up]:flags+=['-I',str(folder)]
+  def run(args):return sp.check_output([cc,*args],text=True)
+  srcs=[app/'src/entry.S',pc/'out/gfx_g100d_generated.c',pc/'out/ui_g100d_generated.c',pc/'menu_g100d_port.c',pc/'out/can_g100d_generated.c',up/'filmdb.c',up/'looks.c',pc/'out/assets.c',up/'lutc.c',up/'lut3d.c',up/'cube.c',pc/'feat_g100d.c',pc/'pages_g100d.c',sim/'i18n_g100d.c',app/'src/plat_g100d.c']
++ if name=='film175c':
++  flags+=['-DNOVA_BROWSE_CACHE']
++ if film:
++  from film_pack import make_film_pack
++  make_film_pack(up,out,Path(os.environ['NOVA_PACK']))
++  flags+=['-DNOVA_FILM_ONLY']
++  srcs[srcs.index(up/'looks.c')]=out/'looks.c'
+  if name!='base':
+   lang=read(sim/'i18n_g100d.c')
+   lang=lang[:lang.index('extern const font')]+'const glyph *i18n_glyph(const font*f,unsigned cp,const u8**blob){return 0;}\n'+lang[lang.index('int i18n_wanted'):]
+@@ -58,9 +66,9 @@ def make(name):
+  objs=[]
+  for p in srcs:
+   o=out/(p.stem+'.o');objs.append(str(o))
+-  if p.parent in (out,pc,pc/'out',here) or p.stem in ('can_g100d_generated','gfx') or not o.exists() or o.stat().st_mtime<p.stat().st_mtime or p==sim/'menu_g100d_port.c':
+-   cf=['-O2' if f=='-Os' else f for f in flags] if (full and p.stem in ('can_g100d_generated','gfx','livend_g100d')) else flags
+-   run([*cf,'-c',str(p),'-o',str(o)])
++  # Recompile even unchanged .c files: the upstream headers can change independently.
++  cf=['-O2' if f=='-Os' else f for f in flags] if (full and p.stem in ('can_g100d_generated','gfx','livend_g100d')) else flags
++  run([*cf,'-c',str(p),'-o',str(o)])
+  ld=read(app/'src/g100d_v9.ld')
+  if lean and name!='standard':ld=ld.replace('*cube.o(', '*s9.o(.bss.rows .bss.nv .bss.nvpg .bss.subs .bss.lab .bss.val)\n        *cube.o(')
+  if slots:
+@@ -84,7 +92,7 @@ def make(name):
+   wide=ld.replace('LENGTH = 0x40000','LENGTH = 0x90000').replace('0x05340000,','0x052F0000,').replace('LENGTH = 0x70000','LENGTH = 0x200000').replace('0x053E50C0','0x05480000')
+   r=link(wide,tag)
+   if r.returncode:sys.exit(r.stderr[-1350:])
+- nm=sp.check_output([tool+'nm.exe','-n',str(out/(tag+'.elf'))],text=True)
++ nm=sp.check_output([tool+'nm','-n',str(out/(tag+'.elf'))],text=True)
+  sy={x[2]:int(x[0],16) for line in nm.splitlines() if len(x:=line.split())==3}
+  assert sy['__bss_start']%64==0
+  for sym,val in re.findall(r'"(\w+_tramp)":\s+(0x\w+)',read(app/'src/build_app.py')):assert sy[sym]&~1==int(val,16)
+@@ -99,5 +107,24 @@ def make(name):
+   assert tag=='layout' and sy['__cache_start']>=sy['__img_end'] and sy['__cache_end']<=sy['__bss_start']
+   report['scratch']=sy['__cache_end']-sy['__cache_start']
+   report['image_free_after_scratch']=sy['__bss_start']-sy['__cache_end']
++  if (tag!='layout' or sy['g_state']!=sy['__bss_start'] or sy['__bss_start']!=0x053E50C0
++      or sy['__bss_end']>0x053F0000 or sy['__far_end']>0x05380000
++      or sy['__cache_end']>sy['__bss_start'] or sy['__cache_start']<sy['__img_end']):
++   sys.exit('Invalid ARM application layout')
++  sizes=sp.check_output([tool+'nm','-S',str(out/'layout.elf')],text=True)
++  sz={x[3]:int(x[1],16) for line in sizes.splitlines() if len(x:=line.split())==4}
++  if sz['g_lease_pool']<4*sz['slot0']:sys.exit('Insufficient canister pool')
++  candidate=out/'G100DLDR.BIN.tmp'
++  sp.check_call([tool+'objcopy','-O','binary',str(out/'layout.elf'),str(candidate)])
++  if candidate.stat().st_size!=used[0]:sys.exit('Unexpected SD application size')
++  if film:
++   if sz['lut_name']!=321*20 or sz['lut_group']!=321:sys.exit('Incorrect compact LUT capacity')
++   (out/'NOVALUTS.BIN.tmp').replace(out/'NOVALUTS.BIN')
++  candidate.replace(out/'G100DLDR.BIN')
+  print(report,flush=True);emit('result.json',json.dumps(report))
++if not __debug__:sys.exit('ARM layout checks require Python assertions')
++sys.path.insert(0,str(pc))
++from ui_port_sources import generate
++(pc/'out').mkdir(exist_ok=True)
++generate(up,pc/'out')
+ for name in sys.argv[1:]:make(name)
+diff --git a/developer/s9_bridge/bitmap.inc b/developer/s9_bridge/bitmap.inc
+--- a/developer/s9_bridge/bitmap.inc
++++ b/developer/s9_bridge/bitmap.inc
+@@ -1,7 +1,7 @@
+ /* Pure stock-font 4-bit RLE glyph cache (supports up to 38x38, pixel-exact to PC).
+  * Plan 1 upgrades:
+  *   - standard (SLOTS>=32): 448 slots + 61,440 B RLE arena (~69.8 KiB, holds entire Classic NOVA CJK set)
+- *   - cache16  (SLOTS>=16): 240 slots + 33,792 B RLE arena (~38.4 KiB, holds Home + Shelf + Settings + LUT)
++ *   - cache16  (SLOTS>=16): 208 slots + 28,672 B RLE arena
+  *   - cache12  (SLOTS< 16):  48 slots +  7,800 B RLE arena (~8.9 KiB)
+  *   - O(1) 128-bucket hash lookup + true LRU slot eviction + arena hot-glyph skip (eliminates FIFO thrashing!)
+  *   - Plan 2 pre-warm support: skips pixel blending in draw_rle_glyph() when g_prewarm_only != 0.
+@@ -37,10 +37,16 @@ typedef struct {
+ typedef struct {
+  u16 hhead[RLE_HBUCKETS];
+  rle_slot_t slot[RLE_SLOTS];
+- u8 arena[RLE_ARENA];
+ } rle_cache_t;
+ 
++/* In S9 put the 4000-byte slot directory in gfx.bss. This keeps the
++ * full glyph arena and frees space before the fixed diagnostic state. */
++#if SLOTS >= 16 && SLOTS < 32
++static rle_cache_t rcache;
++#else
+ static rle_cache_t rcache __attribute__((section(".glyphcache"), aligned(4)));
++#endif
++static u8 glyph_arena[RLE_ARENA] __attribute__((section(".glyphcache"), aligned(4)));
+ static u16 r_pos, r_clock;
+ static draw_glyph_fn prev_draw;
+ 
+@@ -153,7 +159,7 @@ static int rcache_alloc(u16 len, u8 **dst_out)
+  s->off = (u16)pos;
+  s->len = len;
+  r_pos = (u16)end;
+- if (dst_out) *dst_out = &rcache.arena[pos];
++ if (dst_out) *dst_out = &glyph_arena[pos];
+  return pick;
+ }
+ 
+@@ -230,7 +236,7 @@ static void draw_rle_glyph(const rle_slot_t *s, int gx, int gy, u32 col, int lef
+  int gw = s->w, gh = s->h, rlen = s->len;
+  if (!gw || !gh || !rlen) return;
+  if (gy + gh <= top || gy >= bottom || gx + gw <= left || gx >= right) return;
+- const u8 *rle = &rcache.arena[s->off];
++ const u8 *rle = &glyph_arena[s->off];
+  int rx = 0, ry = 0;
+  for (int p = 0; p < rlen && ry < gh; p++) {
+   u8 t = rle[p];
+diff --git a/developer/s9_bridge/sim/adapter.c b/developer/s9_bridge/sim/adapter.c
+--- a/developer/s9_bridge/sim/adapter.c
++++ b/developer/s9_bridge/sim/adapter.c
+@@ -3,7 +3,6 @@
+ #include "i18n.h"
+ #include "s9menu.h"
+ #include <stdio.h>
+-#include <string.h>
+ struct meta { int source,initial;const char *cn,*en,*hint; };
+ #include "model.inc"
+ #include "pages.inc"
+diff --git a/developer/s9_bridge/sim/s9_g100d.c b/developer/s9_bridge/sim/s9_g100d.c
+--- a/developer/s9_bridge/sim/s9_g100d.c
++++ b/developer/s9_bridge/sim/s9_g100d.c
+@@ -4,6 +4,7 @@
+ #include "i18n.h"
+ #include "natmenu.h"
+ #include "feat.h"
++#include "card_lut.h"
+ #include "ui.h"
+ /* phase 4: s9names.inc (Italian S9 names) is no longer compiled in: lang/it.txt carries it (gen/mkstrings.py, gen/mklang.py) */
+ 
+@@ -309,7 +310,7 @@ static int row_value(const row_t *r, char *b, int n, int *gr, int *ch)
+     case RK_NOVA: { item *it = nv[r->ref]; char t[24]; const char *v = nova_value(it, t); s_cpy(b, v, n);
+         *gr = (it->flags & FL_RESEARCH) != 0; if (it->type == IT_SUB && !b[0]) *ch = 1; return b[0] ? 0 : -1; }
+     case RK_FILM: { int f = cfg.look; if (f > 0 && f <= look_count()) s_cpy(b, look_get(f)->name, n); else s_cpy(b, "OFF", n); return 0; }
+-    case RK_LUT: { if (cfg.lut > 0 && cfg.lut <= n_luts) s_cpy(b, lut_name[cfg.lut - 1], n); else s_cpy(b, "OFF", n); return 0; }
++    case RK_LUT: { if (cfg.lut > 0 && cfg.lut <= n_luts) s_cpy(b, g100d_lut_label(cfg.lut - 1), n); else s_cpy(b, "OFF", n); return 0; }
+     case RK_OP: if (r->ref == OP_DISPLAY) { s_cpy(b, my.flags & 1 ? "ON" : "OFF", n); return 0; } return -1;
+     }
+     return -1;
+diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
+--- a/developer/s9_bridge/task_port.py
++++ b/developer/s9_bridge/task_port.py
+@@ -271,6 +271,13 @@ static void nova_sleep(u32 ms)
+     }
+     __asm__ volatile("dsb sy" ::: "memory");
+ }''')
++ # Public platform source predates the shared scratch buffers in sim/lut_bake.h.
++ # Match the simulator's use of phase A as the base and phase B as the output.
++ edit('static u32 scale_a[960] FAR;', 'static g100d_phase_scratch phase_a FAR;')
++ edit('static u32 scale_b[960];', 'static g100d_phase_scratch phase_b FAR;')
++ edit('static u8  g_lut_tmp[2187];', '')
++ edit('lut_bake_final(g_lut_tmp)', 'lut_bake_final(phase_b.lut, phase_a.lut)')
++ edit('lut3d_pack(g_packed_lut[back], g_lut_tmp)', 'lut3d_pack(g_packed_lut[back], phase_b.lut)')
+  edit('''    u32 *osd = (u32 *)front;
+     int sent = 0;
+     for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
+@@ -282,7 +289,7 @@ static void nova_sleep(u32 ms)
+         s_band_hash[i] = hs;
+         int dy0 = (y0 * 4) / 3;
+         int dh  = (BAND_H * 4) / 3;
+-        scale43_band(g_band_buf, BAND_H, osd, dy0, (int)G100D_OSD_STRIDE, phase_a.scale_row, phase_b.scale_row, 1);
++        scale43_band(g_band_buf, BAND_H, osd, dy0, (int)G100D_OSD_STRIDE, scale_a, scale_b, 1);
+         osd_flush_rows(front, dy0, dh);
+         sent++;
+     }''', '''    u32 *osd = (u32 *)front;
+@@ -880,7 +887,7 @@ static __attribute__((noinline)) void jpeg_update(int recording)
+     return !g_state.menu_open && !g_need_restore_fb && !g_touch_down &&
+            !g_hold_active && !p_recording() && get_lcd_fbs(0, 0, 0) &&
+            g_ticks_ms - g_last_input >= 4000u;
+-}''', '''int  nova_fs_ok(void)
++}''', '''static int fs_allowed(int small_preview)
+ {
+     u32 now = g_ticks_ms;
+     if (p_recording() || g_touch_down || g_hold_active || !get_lcd_fbs(0, 0, 0)) return 0;
+@@ -889,10 +896,14 @@ static __attribute__((noinline)) void jpeg_update(int recording)
+     if (g_last_shutter && (now - g_last_shutter) < 3000u) return 0;
+     if (g_state.menu_open) {
+         if (s9_native_active() || g_need_restore_fb) return 0;
+-        return (now - g_last_input) >= 1200u;
++        return small_preview || (now - g_last_input) >= 1200u;
+     }
+     return !g_need_restore_fb && g_disp_st == DISP_STOCK;
+-}''')
++}
++int nova_fs_ok(void) { return fs_allowed(0); }
++#ifdef NOVA_BROWSE_CACHE
++int nova_preview_ok(void) { return fs_allowed(1); }
++#endif''')
+  edit('''    if (g & GKEY_UP)                k |= K_UP;
+     if (g & GKEY_DOWN)              k |= K_DOWN;
+     if (g & (GKEY_LEFT | GKEY_DIAL_L))  k |= K_LEFT;
+@@ -1043,7 +1054,12 @@ static __attribute__((noinline)) void jpeg_update(int recording)
+             kbuf[3] |= g_replay_bits;
+         }
+     }''')
+- edit('static g100d_phase_scratch phase_b;', 'static g100d_phase_scratch phase_b FAR;')
++ # Match the int return type used by the release menu and simulator.
++ # The public platform's two void setters have no failure return.
++ edit('void g100d_apply_video_bitrates(int fhd_mode, int uhd_mode)',
++      'int g100d_apply_video_bitrates(int fhd_mode, int uhd_mode)')
++ edit('    g100d_apply_4k_bitrate(uhd_mode);\n}',
++      '    g100d_apply_4k_bitrate(uhd_mode);\n    return 1;\n}')
+  edit('    ensure_disp_hook();\n\n    if (!p_recording()) jpeg_attach();', '''    ensure_disp_hook();
+     if (!g_ui_hook_ok) {
+         gd_ui_orig = (gd_disp_fn_t)0x04C37A8Bu;

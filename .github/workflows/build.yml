@@ -1,0 +1,142 @@
+name: Build NOVA LUTBoost
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 3,15 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lutboost-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      port: ${{ steps.version.outputs.port }}
+      core: ${{ steps.version.outputs.core }}
+      tag: ${{ steps.version.outputs.tag }}
+      exists: ${{ steps.version.outputs.exists }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Resolve upstream and check the release key
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=$(jq -er .repository upstream.json)
+          branch=$(jq -er .branch upstream.json)
+          core=$(jq -er .core upstream.json)
+          port=$(gh api "repos/$repo/commits/$branch" --jq '.sha')
+          [[ "$port" =~ ^[0-9a-f]{40}$ && "$core" =~ ^[0-9a-f]{40}$ ]]
+          tag="lb-${port:0:12}-${GITHUB_SHA:0:12}"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          exists=false
+          if grep -Fxq "$tag" <<<"$tags"; then exists=true; fi
+          printf 'port=%s\ncore=%s\ntag=%s\nexists=%s\n' "$port" "$core" "$tag" "$exists" >> "$GITHUB_OUTPUT"
+          echo "G100D $port · NOVA $core · $tag · existing release $exists" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.exists != 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: G100D S9 sources and release pack
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SodaPromise/nova-on-g100d
+          ref: ${{ needs.resolve.outputs.port }}
+          path: .work/g100d
+          sparse-checkout: |
+            developer
+            dist
+          persist-credentials: false
+      - name: Compatible NOVA core
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: frxncyyy/nova
+          ref: ${{ needs.resolve.outputs.core }}
+          path: .work/nova-main
+          sparse-checkout: developer/src
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: GNU Arm Embedded 10-2020-q4-major
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          file=gcc-arm-none-eabi-10-2020-q4-major-x86_64-linux.tar.bz2
+          for prefix in https://developer.arm.com/-/media/Files/downloads/gnu-rm/10-2020q4 https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-rm/10-2020q4 https://github.com/RT-Thread/toolchains-ci/releases/download/v1.3; do
+            if curl -fsSL --retry 2 --max-time 120 "$prefix/$file" -o "$file" &&
+              echo "21134caa478bbf5352e239fbc6e2da3038f8d2207e089efc96c3b55f1edcd618  $file" | sha256sum -c -; then
+              tar -xjf "$file"
+              echo "$PWD/gcc-arm-none-eabi-10-2020-q4-major/bin" >> "$GITHUB_PATH"
+              exit 0
+            fi
+          done
+          exit 1
+      - name: Compile, compare ARM outputs and generate 11 caches
+        env:
+          UPSTREAM: ${{ needs.resolve.outputs.port }}
+        run: |
+          set -euo pipefail
+          arm-none-eabi-gcc --version
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -B -u build.py --commit "$UPSTREAM"
+          cat out/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: LUTBoost
+          path: |
+            out/nova-g100d-LUTBoost.zip
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/main' && needs.resolve.outputs.exists != 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: LUTBoost
+      - name: Publish the verified SD bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          PORT: ${{ needs.resolve.outputs.port }}
+          CORE: ${{ needs.resolve.outputs.core }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^lb-[0-9a-f]{12}-[0-9a-f]{12}$ ]]
+          [[ "$(sha256sum nova-g100d-LUTBoost.zip)" == "$(cat SHA256SUMS.txt)" ]]
+          cat > notes.md <<EOF
+          下载 **nova-g100d-LUTBoost.zip**，将 SD 目录里的文件复制到已安装 NOVA 的 G100D 卡根目录。请先备份，同时更新两个 BIN。
+
+          - S9 菜单、175 条胶片记录、11 款富士风格外置 LUT 和 11 份预览缓存。
+          - 仅自动识别带有效 ID、名称、分类和输入基底的 CUB。详见 [格式与示例](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)。
+          - [G100D 上游](https://github.com/SodaPromise/nova-on-g100d/commit/$PORT) · [NOVA 核心](https://github.com/frxncyyy/nova/commit/$CORE) · [构建记录](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          - 自动构建已通过 ARM 模拟测试，仍需实机验证。
+          EOF
+          gh release create "$TAG" nova-g100d-LUTBoost.zip SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "NOVA G100D LUTBoost · F175C · ${PORT:0:8}" --notes-file notes.md

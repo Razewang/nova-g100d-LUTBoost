@@ -1,0 +1,7 @@
+{
+  "repository": "SodaPromise/nova-on-g100d",
+  "branch": "beta",
+  "tested": "b22ba2a8cdf5be8e851741e43f0efcc76b5a8929",
+  "core_repository": "frxncyyy/nova",
+  "core": "a9cc1b0e83dbb9e46ed2e8461c1ce703b6fa3fb1"
+}

@@ -1,0 +1,679 @@
+diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat_g100d.c
+--- a/developer/s9_bridge/sim/feat_g100d.c
++++ b/developer/s9_bridge/sim/feat_g100d.c
+@@ -10,6 +10,7 @@
+ #include "monograin.h"
+ #include "g9grain.h"                                                  /* G9G */
+ #include "lutgroups.h"
++#include "card_lut.h"
+ #include "g9menu.h"   /* G9P */
+ #include "boot.h"
+ #include "i18n.h"
+@@ -594,10 +595,11 @@
+ int n_luts; char lut_name[MAXLUT][20]; unsigned char lut_group[MAXLUT];
+ static u8 lut_tab[2187] FAR; static int lut_loaded = -1;            /* FAR: outside NOVA's image (plat.h) */
+ #include "cube.h"
+-#define MAXCUBE 32
++#define MAXCUBE CARD_CUBES
+ static char cube_names[MAXCUBE][CUBE_NAME_LEN]; static int n_cubes, first_cube;   /* standard .cube files in a:\\LUTS (8.3 names) */
+ static int n_pack_luts; static u8 user_lut_no[16];         /* LUTs after the pack: the built-in V-Log tables, then a:\\LUTnn.GX3 (tools/cube2gx3.py) */
+ static int first_gx3;                                       /* index of the first .GX3 file (= n_pack_luts + N_VLOG_LUTS) */
++#include "card_lut.inc"
+ #ifndef __arm__
+ void feat_ip_edit(u8 *image, u32 type)
+ {
+@@ -620,78 +622,164 @@
+     u8 *rec = pack_record; u8 hd[8]; n_luts = 0;
+     if (p_fopen(LUT_PATH) == 0) {                                     /* b21: card LUTs are listed also without the pack */
+     if (p_fread(hd, 8) == 8 && hd[0] == 'N' && hd[1] == 'L' && hd[2] == 'U' && hd[3] == 'T' && (hd[6] | hd[7] << 8) == LUT_REC) {
+-        int n = hd[4] | hd[5] << 8; if (n > MAXLUT) n = MAXLUT;
+-        for (int i = 0; i < n; i++) { if (p_fread(rec, LUT_REC) != LUT_REC) break; for (int k = 0; k < 19; k++) lut_name[i][k] = (char)rec[k]; lut_name[i][19] = 0; lut_group[i] = rec[20]; n_luts++; }
++        int n = hd[4] | hd[5] << 8;
++#ifdef NOVA_FILM_ONLY
++        u32 check = 0x811c9dc5u;
++        int bytes = p_fsize();
++        if (n != LOOKS_PACK_RECORDS || (bytes >= 0 && bytes != 8 + n * LUT_REC)) n = 0;
++#else
++        if (n > LOOKS_PACK_RECORDS) n = LOOKS_PACK_RECORDS;
++#endif
++        for (int i = 0; i < n; i++) {
++            if (p_fread(rec, LUT_REC) != LUT_REC) break;
++#ifdef NOVA_FILM_ONLY
++            for (int k = 0; k < LUT_REC; ++k) check = (check ^ rec[k]) * 0x01000193u;
++#endif
++            for (int k = 0; k < 19; k++) lut_name[i][k] = (char)rec[k];
++            lut_name[i][19] = 0;
++            lut_group[i] = rec[20];
++            ++n_luts;
++        }
++#ifdef NOVA_FILM_ONLY
++        if (n_luts != LOOKS_PACK_RECORDS || check != FILM_PACK_FNV) n_luts = 0;
++#endif
+     }
+     p_fclose(); }
+     n_pack_luts = n_luts;
+     for (int i = 0; i < N_VLOG_LUTS && n_luts < MAXLUT; i++) { const char *q = vlog_lut_name[i]; int k = 0; for (; q[k] && k < 19; k++) lut_name[n_luts][k] = q[k]; lut_name[n_luts][k] = 0; lut_group[n_luts] = 0; n_luts++; }
+     luts_scan_card();
+ }
+-/* b21 (D.24): only the card part (.GX3 files and \LUTS\*.cube) again: cheap (16 opens + one directory listing); run at
+- * start, when the card comes back and when NOVA's menu opens. Keeps the selected card LUT only if its name is unchanged. */
++/* Only files with a valid LUTBoost header can enter Live LUT.
++ * Compact before publishing any indices, including settings and hot slots. */
+ static void luts_scan_card(void)
+ {
+-    n_luts = n_pack_luts + N_VLOG_LUTS; if (n_luts > MAXLUT) n_luts = MAXLUT;
+-    cube_cache_reset();                                                  /* b24: converted again in the background */
+-    first_gx3 = n_luts;
+-    static char path[] = "a:\\LUT00.GX3"; static u8 hd2[16];
+-    for (int i = 1; i <= 16 && n_luts < MAXLUT; i++) {
+-        path[6] = (char)('0' + i / 10); path[7] = (char)('0' + i % 10);
+-        if (p_fopen(path)) continue;
+-        if (p_fread(hd2, 16) == 16 && hd2[0] == 'G' && hd2[1] == 'X' && hd2[2] == '3' && hd2[3] == 'L') {
+-            for (int k = 0; k < 10; k++) lut_name[n_luts][k] = (char)hd2[6 + k]; lut_name[n_luts][10] = 0; if (!lut_name[n_luts][0]) { lut_name[n_luts][0] = 'L'; lut_name[n_luts][1] = 'U'; lut_name[n_luts][2] = 'T'; lut_name[n_luts][3] = 0; }
+-            lut_group[n_luts] = LUT_GROUP_CARD; user_lut_no[n_luts - first_gx3] = (u8)i; n_luts++; }
+-        p_fclose();
+-    }
+-    u32 wl; void *cube_work = p_scratch(&wl);                           /* the renderer's band buffer: free between frames */
+-    first_cube = n_luts; n_cubes = cube_list(cube_names, MAXCUBE, cube_work, wl); if (n_cubes < 0) n_cubes = 0;
+-    if (n_cubes > MAXLUT - n_luts) n_cubes = MAXLUT - n_luts;
+-    for (int i = 0; i < n_cubes && n_luts < MAXLUT; i++) { cube_display_name(lut_name[n_luts], cube_names[i]); lut_group[n_luts] = LUT_GROUP_CARD; n_luts++; }
+-}
+-static void luts_rescan_card(void)                /* keeps a selected card LUT only if the same name is still there */
+-{
+-    char keep[20]; int sel = cfg.lut > first_gx3 && cfg.lut <= n_luts; keep[0] = 0;
+-    if (sel) for (int k = 0; k < 20; k++) keep[k] = lut_name[cfg.lut - 1][k];
+-    luts_scan_card();
+-    if (sel) { int f = 0; for (int i = first_gx3; i < n_luts && !f; i++) { int k = 0; while (k < 20 && lut_name[i][k] == keep[k] && keep[k]) k++; if (k < 20 && !keep[k] && !lut_name[i][k]) { f = i + 1; } }
+-        if (f != cfg.lut) feat_lut_select(f); }
+-}
+-/* b24: card .cube tables converted ONCE (per card scan) to 9x9x9 by a background step in NOVA's task (file gate, one file
+- * per step, only while the menu is closed or the cursor has rested 300 ms), so scrolling the Custom list never parses a
+- * file. cube_rc[] = the last cube_convert result per file (USB: symbol cube_rc; 0 ok, <0 CUBE_E_*). */
+-#define CUBE_CACHE 9                              /* = the free LUT slots (MAXLUT 340, pack 326 + 2 built-in + .GX3) */
+-static u8 cube_title_vlog[MAXCUBE];               /* 1 = TITLE mentions V-Log (set by the background converter) */
+-static int has_vlog(const char *t);
+-static u8 cube_cache[CUBE_CACHE][1641];            /* 2187 node values of 6 bits each, packed (memory: the PC-loaded build must stay below the journal) */
++    n_luts = n_pack_luts + N_VLOG_LUTS;
++    cube_cache_reset();
++    first_gx3 = first_cube = n_luts;
++    u32 len;
++    void *work = p_scratch(&len);
++    int count = cube_list(cube_names, MAXCUBE, work, len);
++    if (count > MAXLUT - n_luts) count = MAXLUT - n_luts;
++    n_cubes = 0;
++#ifdef NOVA_BROWSE_CACHE
++    browse_init();
++#endif
++    for (int i = 0; i < count; ++i) {
++        card_details *info = 0;
++#ifdef NOVA_BROWSE_CACHE
++        if (i < BROWSE_HOT) info = &hot[i].detail;
++#endif
++        if (!card_header(i, &cards[i], info)) { cards[i].id[0] = 0; continue; }
++        for (int j = 0; j < i; ++j)
++            if (name_eq(cards[i].id, cards[j].id))
++                cards[i].duplicate = cards[j].duplicate = 1;
++    }
++    for (int i = 0; i < count; ++i) {
++        if (!cards[i].id[0] || cards[i].duplicate) continue;
++        int c = n_cubes++;
++        if (i != c) {
++            p_memcpy(&cards[c], &cards[i], sizeof cards[c]);
++            p_memcpy(cube_names[c], cube_names[i], CUBE_NAME_LEN);
++        }
++#ifdef NOVA_BROWSE_CACHE
++        browse_source[c] = browse_source[i];
++        if (c < BROWSE_HOT) {
++            hot_id[c] = c + 1;
++            hot_use[c] = ++hot_clock;
++            hot[c].key = 0;
++            if (i >= BROWSE_HOT) {
++                card_meta tmp;
++                card_header(c, &tmp, &hot[c].detail);
++            } else if (i != c) p_memcpy(&hot[c].detail, &hot[i].detail, sizeof(card_details));
++        }
++#endif
++        cube_display_name(lut_name[n_luts], cube_names[c]);
++        lut_group[n_luts++] = LUT_GROUP_CARD;
++    }
++}
++
++/* The rolling preview cache stores raw 9^3 tables. Never use a thumbnail
++ * resample instead of the converter's full-precision V-Log path on apply. */
++#define CUBE_CACHE 4
++static u8 cube_cache[CUBE_CACHE][1641];
++static card_details preview_details[CUBE_CACHE];
++static int cached_cube[CUBE_CACHE];
++static u32 last_use[CUBE_CACHE], use_clock;
++static int cube_preview_only;
++volatile int cube_rc[MAXCUBE];
++static void cube_cache_reset(void)
++{
++    for (int i = 0; i < CUBE_CACHE; ++i) {
++        cached_cube[i] = -1;
++        last_use[i] = 0;
++    }
++    use_clock = 0;
++}
++static int cache_find(int c)
++{
++    for (int i = 0; i < CUBE_CACHE; ++i) if (cached_cube[i] == c) return i;
++    return -1;
++}
++const card_details *g100d_lut_details(int idx)
++{
++#ifdef NOVA_BROWSE_CACHE
++    int h = is_cube(idx) ? browse_slot(idx - first_cube, 0) : -1;
++    if (h >= 0) return &hot[h].detail;
++#endif
++    int slot = is_cube(idx) ? cache_find(idx - first_cube) : -1;
++    return slot >= 0 ? &preview_details[slot] : 0;
++}
++int g100d_preview_ready(int idx)
++{
++    extern int nova_fs_ok(void);
++    return !is_cube(idx) || cache_find(idx - first_cube) >= 0 || nova_fs_ok();
++}
+ static void pk6(u8 *d, const u8 *t) { u32 acc = 0; int nb = 0, o = 0; for (int i = 0; i < 2187; i++) { acc |= (u32)(t[i] & 63) << nb; nb += 6; while (nb >= 8) { d[o++] = (u8)acc; acc >>= 8; nb -= 8; } } if (nb) d[o] = (u8)acc; }
+-static void up6(u8 *t, const u8 *d) { u32 acc = 0; int nb = 0, o = 0; for (int i = 0; i < 2187; i++) { while (nb < 6) { acc |= (u32)d[o++] << nb; nb += 8; } t[i] = (u8)(acc & 63); acc >>= 6; nb -= 6; } } static signed char cube_cache_ok[CUBE_CACHE];   /* 0 pending, 1 ok, -1 failed */
+-volatile int cube_rc[MAXCUBE]; static int cube_preview_only;
+-static void cube_cache_reset(void) { for (int i = 0; i < CUBE_CACHE; i++) cube_cache_ok[i] = 0; for (int i = 0; i < MAXCUBE; i++) cube_title_vlog[i] = 0; }
+-static void cube_cache_step(void)                 /* converts at most one pending file */
+-{
+-    extern int nova_fs_ok(void);
+-    for (int c = 0; c < n_cubes && c < CUBE_CACHE; c++) if (!cube_cache_ok[c]) {
+-        if (!nova_fs_ok()) return;
+-        char path[24], title[64]; u32 wl; void *w = p_scratch(&wl); cube_path(path, cube_names[c]); title[0] = 0;
+-        u8 *tab = (u8 *)w + (wl - 2560u); int rc = cube_convert(path, tab, 0, w, wl - 2560u, title);   /* table in the band buffer's tail (no BSS) */ cube_rc[c] = rc; if (rc == CUBE_OK) pk6(cube_cache[c], tab);
+-        cube_cache_ok[c] = rc == CUBE_OK ? 1 : -1; title[63] = 0; if (rc == CUBE_OK && has_vlog(title)) cube_title_vlog[c] = 1;
+-        return;
+-    }
++static void up6(u8 *t, const u8 *d)
++{
++    u32 acc = 0; int nb = 0, o = 0;
++    for (int i = 0; i < 2187; ++i) {
++        while (nb < 6) { acc |= (u32)d[o++] << nb; nb += 8; }
++        t[i] = (u8)(acc & 63); acc >>= 6; nb -= 6;
++    }
++}
++
++static int cube_cached_table(int c, u8 *dst)
++{
++    int slot = cache_find(c);
++    if (slot >= 0) {
++        last_use[slot] = ++use_clock;
++        up6(dst, cube_cache[slot]);
++        return 1;
++    }
++    slot = 0;
++    for (int j = 1; j < CUBE_CACHE; ++j)
++        if (last_use[j] < last_use[slot]) slot = j;
++    char path[24];
++    u32 len;
++    void *work = p_scratch(&len);
++    cube_path(path, cube_names[c]);
++    /* In the V-Log preview dst itself is the start of p_scratch(). */
++    if (len < 2560u + CARD_HEADER) return 0;
++    u8 *table = (u8 *)work + len - 2560u;
++    int rc = cube_convert(path, table, 0, work, len - 2560u, 0);
++    cube_rc[c] = rc;
++    if (rc != CUBE_OK) return 0;
++    pk6(cube_cache[slot], table);
++    card_meta unused;
++    p_memset(&preview_details[slot], 0, sizeof preview_details[slot]);
++    card_header(c, &unused, &preview_details[slot]);
++    p_memcpy(dst, table, CUBE_TABLE_BYTES);
++    cached_cube[slot] = c;
++    last_use[slot] = ++use_clock;
++    return 1;
+ }
+ /* any LUT as a 9x9x9 table: pack, built-in, .GX3 file or .cube file (also used by the menu's preview) */
+ int feat_lut_table(int idx, u8 *dst)
+ {
+     u8 *rec = pack_record; u8 hd[8]; int ok = 0;
+     if (idx < 0 || idx >= n_luts) return 0;
+-    if (idx >= first_cube && idx - first_cube < n_cubes) {              /* a .cube file: from the cache (b24), else parsed here */
+-        int c = idx - first_cube;
+-        if (c < CUBE_CACHE && cube_cache_ok[c] == 1) { up6(dst, cube_cache[c]); return 1; }
+-        if (cube_preview_only) return 0;                                 /* the menu preview never parses (lag on the camera) */
+-        char path[24]; u32 wl; void *cube_work = p_scratch(&wl); cube_path(path, cube_names[c]);
+-        int rc = cube_convert(path, dst, 0, cube_work, wl, 0); if (c < MAXCUBE) cube_rc[c] = rc;
+-        return rc == CUBE_OK;
+-    }
++    if (is_cube(idx)) return cube_cached_table(idx - first_cube, dst);
+     if (idx >= n_pack_luts && idx < first_gx3) { const u8 *t = vlog_lut[idx - n_pack_luts]; for (int i = 0; i < 2187; i++) dst[i] = t[i]; return 1; }
+     if (idx >= first_gx3) {                                              /* a single .GX3 file */
+         static char path[] = "a:\\LUT00.GX3"; int no = user_lut_no[idx - first_gx3]; path[6] = (char)('0' + no / 10); path[7] = (char)('0' + no % 10);
+@@ -777,11 +865,6 @@
+     if (idx >= first_cube && idx - first_cube < n_cubes) { const char *q = cube_names[idx - first_cube]; int k = 0; for (; q[k] && k < CUBE_NAME_LEN - 1; k++) d[k] = q[k]; d[k] = 0; return; }
+     int no = user_lut_no[idx - first_gx3]; d[0] = 'L'; d[1] = 'U'; d[2] = 'T'; d[3] = (char)('0' + no / 10); d[4] = (char)('0' + no % 10); d[5] = '.'; d[6] = 'G'; d[7] = 'X'; d[8] = '3'; d[9] = 0;
+ }
+-static int name_eq(const char *a, const char *b) { while (*a && (*a | 32) == (*b | 32)) a++, b++; return !*a && !*b; }
+-/* b24 (D.24): on the camera a Rec.709 creative .cube (SUPERIA, TEALORNG) looked flat: card LUTs defaulted to base V-Log,
+- * i.e. the cube was sampled at the V-Log-lifted points although the camera feeds it its normal (Photo Style) picture.
+- * Default now: camera style, unless the file name contains VLOG / V-LOG / V709 / VLG, or its TITLE line mentions V-Log
+- * (known after its first conversion). The per-LUT base switch is unchanged and still stored in NOVA.CFG. */
+ static int has_vlog(const char *t)
+ {
+     for (int i = 0; t[i]; i++) {
+@@ -793,21 +876,27 @@
+     }
+     return 0;
+ }
+-static int card_vlog_hint(int idx, const char *name)
+-{
+-    if (has_vlog(name)) return 1;
+-    if (idx >= first_cube && idx - first_cube < n_cubes && cube_title_vlog[idx - first_cube]) return 1;
+-    return 0;
+-}
+-int feat_lut_base(int idx)                       /* 1 = V-Log L, 0 = camera style */
++static int cube_base(int c)
++{
++    return cards[c].base == BASE_AUTO ? has_vlog(cube_names[c]) : cards[c].base;
++}
++int feat_lut_base(int idx)
+ {
+     if (!feat_lut_is_card(idx)) return 0;
++    if (is_cube(idx)) {
++        int c = idx - first_cube;
++        return cards[c].user_base == BASE_AUTO ? cube_base(c) : cards[c].user_base;
++    }
+     char n[CUBE_NAME_LEN]; card_name(idx, n);
+-    for (int i = 0; i < n_base; i++) if (name_eq(base_name[i], n)) return base_val[i];
+-    return card_vlog_hint(idx, n);                /* b24: default = camera style unless the name / TITLE says V-Log */
++    for (int i = 0; i < n_base; ++i) if (name_eq(base_name[i], n)) return base_val[i];
++    return has_vlog(n);
+ }
+ static void base_store(const char *n, int v)
+ {
++    for (int c = 0; c < n_cubes; ++c) if (name_eq(cube_names[c], n)) {
++        cards[c].user_base = cube_base(c) == !!v ? BASE_AUTO : !!v;
++        return;
++    }
+     int i = 0; while (i < n_base && !name_eq(base_name[i], n)) i++;
+     if (i == n_base) { if (n_base >= MAXBASE) return; n_base++; }
+     int k = 0; for (; n[k] && k < CUBE_NAME_LEN - 1; k++) base_name[i][k] = n[k]; base_name[i][k] = 0; base_val[i] = (u8)(v ? 1 : 0);
+@@ -840,7 +929,13 @@
+     int vb = cube_preview_only ? feat_lut_base(idx) : vlog_emu_for(feat_lut_base(idx));
+     if (vb && idx >= first_cube && idx - first_cube < n_cubes && !cube_preview_only) {   /* .cube: sampled at the lifted points directly (not in the preview) */
+         char path[24]; u32 wl; void *cube_work = p_scratch(&wl); cube_path(path, cube_names[idx - first_cube]);
+-        int rc = cube_convert(path, dst, CUBE_VLOG_LIFT, cube_work, wl, 0); cube_rc[idx - first_cube] = rc; return rc == CUBE_OK;
++        /* A short/corrupt file must not partially overwrite the active LUT. */
++        if (wl < 2560u) return 0;
++        u8 *table = (u8 *)cube_work + wl - 2560u;
++        int rc = cube_convert(path, table, CUBE_VLOG_LIFT, cube_work, wl - 2560u, 0);
++        cube_rc[idx - first_cube] = rc;
++        if (rc == CUBE_OK) p_memcpy(dst, table, CUBE_TABLE_BYTES);
++        return rc == CUBE_OK;
+     }
+     if (!vb) return feat_lut_table(idx, dst);
+     u32 wl; u8 *raw = (u8 *)p_scratch(&wl);                              /* the band buffer: free between menu frames */
+@@ -873,12 +968,21 @@
+ {
+     cube_preview_only = 1; int ok = feat_lut_hw_table(idx, dst); cube_preview_only = 0;
+     if (!ok) return -1;
+-    int vb = feat_lut_base(idx); lut_blend(dst, dst, ui_lut_strength, vb); return vb;   /* element-wise: in place is fine */
+-}
++    int vb = feat_lut_base(idx); lut_blend(dst, dst, g100d_lut_opacity(idx), vb); return vb;
++}
++#ifdef NOVA_BROWSE_CACHE
++#include "browse_cache.inc"
++#endif
+ /* select a Live LUT (1-based, 0 = off) with the base rules above; also used for the base switch of a card LUT */
+ void feat_lut_select(int lut1)
+ {
+     int was = lut_vbase();
++    /* Validate a new external file before changing film, base or opacity.
++     * feat_apply_engine reuses the table loaded here. */
++    if (lut1 != cfg.lut && is_cube(lut1 - 1)) {
++        if (!lut_load(lut1 - 1)) { set_status("Could not load LUT"); return; }
++        ui_lut_strength = default_opacity(metadata(lut1 - 1));
++    }
+     cfg.lut = lut1 < 0 || lut1 > n_luts ? 0 : lut1;
+     int now = lut_vbase();
+     if (now && !was) { look_stash = cfg.look; stash_on = 1; cfg.look = 0; }            /* the V-Log base replaces the film */
+@@ -889,7 +993,7 @@
+ {
+     if (!feat_lut_is_card(idx)) return;
+     int active = cfg.lut == idx + 1; char n[CUBE_NAME_LEN]; card_name(idx, n);
+-    if (active) feat_lut_select(0);
++    if (active) { g100d_remember_opacity(); feat_lut_select(0); }
+     base_store(n, vlog);
+     if (active) feat_lut_select(idx + 1);
+ }
+@@ -1082,7 +1186,17 @@
+     if (cfg.hud && cfg.sscan) { feat_sscan_text(b); if (cfg.look) { s_cat(b, "  ·  "); s_cat(b, look_get(cfg.look)->name); } return 1; }   /* Synchro Scan first: the camera shows the standard Tv */
+     if (cfg.hud && (cfg.look || (cfg.lut > 0 && cfg.lut <= n_luts) || tone_active() || cfg.rec_limit_off)) {
+         s_cat(b, cfg.look ? look_get(cfg.look)->name : (tone_active() ? "Tone" : "")); if (cfg.look && tone_active()) s_cat(b, tr(" +tone"));
+-        if (cfg.lut > 0 && cfg.lut <= n_luts) { if (b[0]) s_cat(b, "  ·  "); s_cat(b, tr("LUT ")); s_cat(b, lut_name[cfg.lut - 1]); }
++        if (cfg.lut > 0 && cfg.lut <= n_luts) {
++            if (b[0]) s_cat(b, "  ·  ");
++            char *p = s_cat(b, tr("LUT "));
++            const char *label = g100d_lut_label(cfg.lut - 1);
++            /* Leave space for the recording-limit suffix in the 80-byte chip. */
++            int n = 0;
++            while (label[n] && p + n < b + 64) ++n;
++            while (n && ((u8)label[n] & 192) == 128) --n;
++            for (int i = 0; i < n; ++i) p[i] = label[i];
++            p[n] = 0;
++        }
+         if (cfg.rec_limit_off) s_cat(b, b[0] ? "  ·  no limit" : "No limit");
+         return 1;
+     }
+@@ -1156,12 +1270,14 @@
+ 
+ /* G100D settings. Keep the last verified NOVA.NEW as fallback.
+  * Menu callbacks never write files. Only the background task commits changes. */
++/* Accept old numeric IDs until lutfile/lutid/lutname has resolved the new index. */
++#define CFG_LUT_LIMIT (326 + 2 + CARD_GX3 + CARD_CUBES)
+ #define CFG_ITEMS(X) X(look,0,400) X(look_strength,0,100) X(look_sat,-100,60) X(look_colour,0,1) X(rec_limit_off,0,1) X(guides,0,8) X(guide_color,0,4) X(guide_dim,0,5) \
+     X(safe,0,2) X(theme,0,3) X(opacity,60,100) X(open_combo,0,2) \
+     X(t_contrast,-50,50) X(t_shadows,-50,50) X(t_highlights,-50,50) X(t_black,0,30) X(t_white,0,30) X(t_mid,-50,50) X(hud,0,1) X(splash,0,3) X(rec_frame2,0,1) \
+     X(cm_s0,-100,100) X(cm_s1,-100,100) X(cm_s2,-100,100) X(cm_s3,-100,100) X(cm_s4,-100,100) X(cm_s5,-100,100) X(cm_s6,-100,100) X(cm_s7,-100,100) \
+     X(film_var,0,4) X(grain,0,4) X(grain_type,0,1) X(lmonod,0,1) X(sscan_hz,2400,100000) X(cm_h0,-24,24) X(cm_h1,-24,24) X(cm_h2,-24,24) X(cm_h3,-24,24) X(cm_h4,-24,24) X(cm_h5,-24,24) X(cm_h6,-24,24) X(cm_h7,-24,24) \
+-    X(lut,0,MAXLUT) X(live,0,1) X(texture,0,3) X(cinelike,0,1) X(alc_off,0,1) X(ecm,0,1) X(cam_accent,0,5) \
++    X(lut,0,CFG_LUT_LIMIT) X(live,0,1) X(texture,0,3) X(cinelike,0,1) X(alc_off,0,1) X(ecm,0,1) X(cam_accent,0,5) \
+     X(vq,0,3) X(open_gate,0,1) X(c24,0,3) X(sscan,0,1) X(lang,0,1)
+ extern int og_uv; void og_uv_changed(void);
+ /* settings that are not fields of cfg: {key, variable, min, max, default} */
+@@ -1171,6 +1287,7 @@
+ static config cfg_def;                                    /* the defaults, for out-of-range values */
+ void feat_defaults(void)
+ {
++    for (int c = 0; c < n_cubes; ++c) reset_overrides(&cards[c]);
+     grain_session = 0;
+     p_memset(&cfg, 0, sizeof cfg);
+     cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 1; cfg.sscan_hz = 5000;
+@@ -1198,6 +1315,24 @@
+     EXTRA_ITEMS(X)
+ #undef X
+     if (cfg.lut > 0 && cfg.lut <= n_luts) { p = s_cat(p, "lutname="); p = s_cat(p, lut_name[cfg.lut - 1]); *p++ = '\n'; *p = 0; }   /* the LUT list depends on the card: found again by name */
++    if (feat_lut_is_card(cfg.lut - 1)) {
++        char file[CUBE_NAME_LEN];
++        card_name(cfg.lut - 1, file);
++        p = s_cat(s_cat(p, "lutfile="), file);
++        p = s_cat(p, "\n");
++        if (is_cube(cfg.lut - 1)) {
++            const char *id = card_id(cfg.lut - 1 - first_cube);
++            if (*id) p = s_cat(s_cat(s_cat(p, "lutid="), id), "\n");
++        }
++    }
++    /* Only persist manual overrides. 102 is one above the opacity sentinel.
++     * lc. uses stable IDs, lf. filenames; a full set fits in NOVA_SCRATCH. */
++    for (int c = 0; c < n_cubes && p < buf + NOVA_SCRATCH - 600; ++c) {
++        const card_meta *m = &cards[c];
++        if (m->user_base == BASE_AUTO && m->user_opacity == OPACITY_AUTO) continue;
++        p = s_cat(p, *card_id(c) ? "lc." : "lf.");
++        p = put_kv(p, card_key(c), 102 * m->user_base + m->user_opacity);
++    }
+     for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat(p, "lutbase."); p = s_cat(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
+     p = s9_cfg_save(p);                                                  /* S9: options + My Menu (< 256 bytes) */
+     {
+@@ -1260,6 +1395,9 @@
+     as_was_open = open;
+     if (!as_force && now - as_check_t < 500) return;
+     as_check_t = now;
++#ifdef NOVA_BROWSE_CACHE
++    if (!open || !menu_compact()) browse_flush();
++#endif
+     u32 h = fnv(nova_scratch, cfg_serialize(nova_scratch));
+     if (h != as_seen) { as_seen = h; as_change_t = now; as_failed = 0; }
+     if (h == as_written) { as_force = 0; as_failed = 0; return; }
+@@ -1310,6 +1448,7 @@
+ static void cfg_parse(char *buf)
+ {
+     char lutname[24]; lutname[0] = 0;
++    char id[CARD_ID_LEN] = {0}, file[CUBE_NAME_LEN] = {0};
+     for (char *l = buf; *l;) {
+         char *e = l; while (*e && *e != '=' && *e != '\n') e++;
+         if (*e == '=' && *l != '#') { int v = 0, neg = 0, digits = 0; char *q = e + 1; if (*q == '-') { neg = 1; q++; } while (*q >= '0' && *q <= '9') { if (v <= 1000000) v = v * 10 + (*q - '0'); q++; digits++; } if (neg) v = -v;
+@@ -1323,16 +1462,61 @@
+             EXTRA_ITEMS(X)
+ #undef X
+             if (keyeq(l, "lutname", kl)) { int k = 0; for (const char *r = e + 1; *r && *r != '\n' && *r != '\r' && k < 19; r++) lutname[k++] = *r; lutname[k] = 0; }
++            if (keyeq(l, "lutid", kl) || keyeq(l, "lutfile", kl)) {
++                int is_id = kl == 5, k = 0;
++                char *dst = is_id ? id : file;
++                int cap = is_id ? CARD_ID_LEN : CUBE_NAME_LEN;
++                const char *r = e + 1;
++                while (*r && *r != '\n' && *r != '\r' && k < cap-1) dst[k++] = *r++;
++                dst[k] = 0;
++            }
++            if (!bad && v >= 0 && v < 306 && kl > 3 && kl < CARD_ID_LEN + 3 &&
++                l[0] == 'l' && (l[1] == 'c' || l[1] == 'f') && l[2] == '.') {
++                char key[CARD_ID_LEN];
++                int k = 0;
++                for (char *r = l + 3; r < e; ++r) key[k++] = *r;
++                key[k] = 0;
++                for (int c = 0; c < n_cubes; ++c) {
++                    if ((l[1] == 'c') != !!*card_id(c) || !name_eq(card_key(c), key)) continue;
++                    cards[c].user_base = (u8)(v / 102);
++                    cards[c].user_opacity = (u8)(v % 102);
++                    break;
++                }
++            }
+             if (kl > 8 && kl < 8 + CUBE_NAME_LEN && l[0] == 'l' && l[1] == 'u' && l[2] == 't' && l[3] == 'b' && l[4] == 'a' && l[5] == 's' && l[6] == 'e' && l[7] == '.') {
+                 char nm[CUBE_NAME_LEN]; int k = 0; for (const char *r = l + 8; r < e; r++) nm[k++] = *r; nm[k] = 0; base_store(nm, v); }
+         }
+         while (*l && *l != '\n') l++; if (*l) l++;
+     }
+     if (cfg.look > look_count()) cfg.look = 0;
+-    if (cfg.lut > 0 && lutname[0]) {                                     /* same LUT as before, wherever it is in today's list */
+-        if (cfg.lut > n_luts || !name19(lut_name[cfg.lut - 1], lutname)) { int f = 0; for (int i = 0; i < n_luts && !f; i++) if (name19(lut_name[i], lutname)) f = i + 1; cfg.lut = f; }
+-    }
++    if (cfg.lut > 0 && (*id || *file)) {
++        int found = 0;
++        for (int c = 0; *id && c < n_cubes; ++c)
++            if (name_eq(id, card_id(c))) found = first_cube + c + 1;
++        for (int i = first_gx3; !*id && !found && *file && i < n_luts; ++i) {
++            char fn[CUBE_NAME_LEN];
++            card_name(i, fn);
++            if (name_eq(file, fn)) found = i + 1;
++        }
++        cfg.lut = found;
++    } else if (cfg.lut > 0 && lutname[0]) {
++        /* Legacy files only stored the stem. Never match by display alias. */
++        if (cfg.lut > n_luts || !name19(lut_name[cfg.lut - 1], lutname)) {
++            int f = 0;
++            for (int i = first_cube; i < n_luts && !f; ++i)
++                if (name_eq(lut_name[i], lutname)) f = i + 1;
++            for (int i = 0; i < first_cube && !f; ++i)
++                if (name19(lut_name[i], lutname)) f = i + 1;
++            cfg.lut = f;
++        }
++    }
++#ifdef NOVA_FILM_ONLY
++    /* The compact pack belongs exclusively to the shelf. A stale numeric
++     * Live LUT index must never select another table after renumbering. */
++    if (cfg.lut <= n_pack_luts || (!*id && !*file && !*lutname)) cfg.lut = 0;
++#endif
+     if (cfg.lut > n_luts) cfg.lut = 0;
++    if (is_cube(cfg.lut - 1)) ui_lut_strength = default_opacity(metadata(cfg.lut - 1));
+ }
+ int cfg_load_result;                                                     /* 1 NOVA.CFG, 2 NOVA.NEW, 0 no file, -1 damaged (defaults) */
+ void feat_load(void)
+@@ -1360,12 +1544,16 @@
+ static char boot_note[4];
+ const char *feat_boot_note(void) { return boot_note; }
+ void feat_boot_apply(void) { feat_apply_look(); }
+-void feat_init(void) { n_base = 0; lut_loaded = -1; feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init(); }
++void feat_init(void) {
++    n_base = 0; lut_loaded = -1; feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init();
++#ifdef NOVA_BROWSE_CACHE
++    browse_warm();
++#endif
++}
+ volatile u32 nova_step_max[8], nova_step_open[8];
+ void step_max(int id, u32 t0) { (void)id; (void)t0; }
+ void feat_tick(u32 now, int open)
+ {
+     feat_autosave_tick(now, open);
+-    if (!open) cube_cache_step();
+     { static u32 lt; if (nova_running() && now - lt >= 500) { lt = now; int l0 = i18n_lang(); i18n_tick(); if (i18n_lang() != l0) { extern void pages_lang_names(void); pages_lang_names(); } } }
+ }
+diff --git a/developer/s9_bridge/sim/pages_g100d.c b/developer/s9_bridge/sim/pages_g100d.c
+--- a/developer/s9_bridge/sim/pages_g100d.c
++++ b/developer/s9_bridge/sim/pages_g100d.c
+@@ -5,6 +5,7 @@
+ #include "menu.h"
+ #include "feat.h"
+ #include "lutgroups.h"
++#include "card_lut.h"
+ #include "i18n.h"
+ 
+ #define N(a) (int)(sizeof(a) / sizeof(a[0]))
+@@ -174,7 +175,7 @@ static void curve_panel(const page *p, int sel, int x, int y, int w, int h)
+  * Keep the full static item/page tables only for PC regression tests to save
+  * ~24 KiB of FARPOOL on ARM. */
+ static const char *inf_cur_look(item *it) { (void)it; return cfg.look ? look_get(cfg.look)->name : tr("Off"); }
+-static const char *inf_cur_lut(item *it) { (void)it; return (cfg.lut > 0 && cfg.lut <= n_luts) ? lut_name[cfg.lut - 1] : (n_luts ? tr("Off") : "No NOVALUTS.BIN"); }
++static const char *inf_cur_lut(item *it) { (void)it; return (cfg.lut > 0 && cfg.lut <= n_luts) ? g100d_lut_label(cfg.lut - 1) : tr("Off"); }
+ 
+ #ifdef G100D_REGRESSION
+ #include "look_capacity.h"
+@@ -191,7 +192,7 @@ static int n_lut_index;
+ static const char *inf_look_on(item *it) { return cfg.look == it->min ? "Active" : ""; }
+ static const char *inf_lut_on(item *it) { return cfg.lut == it->min ? "Active" : ""; }
+ static void pick_look(item *it) { cfg.look = cfg.look == it->min ? 0 : it->min; feat_apply_look(); menu_toast(cfg.look ? look_get(cfg.look)->name : tr("Look off"), 1200); }
+-static void pick_lut(item *it) { feat_lut_select(cfg.lut == it->min ? 0 : it->min); menu_toast(cfg.lut ? lut_name[cfg.lut - 1] : (it->min ? tr("Could not load LUT") : tr("LUT off")), 1200); }
++static void pick_lut(item *it) { feat_lut_select(cfg.lut == it->min ? 0 : it->min); menu_toast(cfg.lut ? g100d_lut_label(cfg.lut - 1) : (it->min ? tr("Could not load LUT") : tr("LUT off")), 1200); }
+ static void look_side(const page *p, int sel, int x, int y, int w, int h) { preview_look = p->items[sel].min; curve_panel(p, sel, x, y, w, h); preview_look = -1; }
+ static page pg_lut_browser = {"Live LUT library", IC_LAYERS, lut_index, 1, 0, 0};
+ static void look_off(item *it) { (void)it; cfg.look = 0; feat_apply_look(); menu_toast(tr("Look off"), 1000); }
+@@ -227,7 +228,7 @@ static void browsers_init(void)
+         int g = gi == 0 ? LUT_GROUP_CARD : gi <= LUT_GROUP_CARD ? gi - 1 : gi;
+         int first = n;
+         for (int i = 0; i < n_luts; i++) if (lut_group[i] == g)
+-            lut_items[n++] = (item){lut_name[i], IT_ACTION, 0, g == 1 ? IC_GRADIENT : IC_LAYERS, 0,0,0, i + 1,0,0,0, pick_lut, 0, "SET loads it into the camera's 9x9x9 colour table", inf_lut_on};
++            lut_items[n++] = (item){g100d_lut_label(i), IT_ACTION, 0, g == 1 ? IC_GRADIENT : IC_LAYERS, 0,0,0, i + 1,0,0,0, pick_lut, 0, "SET loads it into the camera's 9x9x9 colour table", inf_lut_on};
+         if (n == first) continue;
+         const char *gname = g == LUT_GROUP_CARD ? "Custom" : LUT_GROUP[g];
+         lut_pages[g] = (page){gname, IC_LAYERS, lut_items + first, n - first, 0, 0};
+@@ -584,4 +585,4 @@ void pages_init(void)
+     browsers_init();
+     theme_changed(0);
+     menu_init(TABS, N(TABS));
+-}
+\ No newline at end of file
++}
+diff --git a/developer/s9_bridge/sim/ui_port_sources.py b/developer/s9_bridge/sim/ui_port_sources.py
+--- a/developer/s9_bridge/sim/ui_port_sources.py
++++ b/developer/s9_bridge/sim/ui_port_sources.py
+@@ -10,8 +10,109 @@ def edit(source, old, new):
+     return source.replace(old, new, 1)
+ 
+ 
++def card_lut_menu(menu):
++    """Only filter the browser. The film shelf needs the original pack indices."""
++    menu = edit(menu, '#include "lutgroups.h"', '#include "card_lut.h"')
++    menu = edit(menu, 'fmt_int(t, n_luts);', 'fmt_int(t, g100d_card_lut_count());')
++    menu, count = re.subn(r'lut_name\[(cfg\.lut - 1|k|idx|lr_val\[i\])\]',
++                          r'g100d_lut_label(\1)', menu)
++    if count != 6 or 'lut_name[' in menu:
++        raise ValueError("Check upstream Live LUT display names")
++    start = menu.index("    for (int k = 0; k < N_LUT_GROUPS; k++)")
++    stop = menu.index("    for (int i = 0; i < nlr; i++) L.h[i]", start)
++    menu = edit(menu, menu[start:stop], """    /* One header per nonempty group. Reorder only the visible indices. */
++    short ordered[CARD_CUBES + CARD_GX3];
++    int count = g100d_card_order(ordered);
++    for (int j = 0; j < count && nlr < MAXR-1;) {
++        int start = j, header = nlr++;
++        lr_kind[header] = LR_HEADER;
++        do {
++            lr_kind[nlr] = LR_LUT;
++            lr_val[nlr++] = ordered[j++];
++        } while (j < count && nlr < MAXR && g100d_same_group(ordered[start], ordered[j]));
++        lr_val[header] = (short)(j - start);
++    }
++""")
++    menu = edit(menu, 'static const char *lut_src(int i) { return lut_group[i] == N_LUT_GROUPS - 1 ? "Card" : LUT_GROUP[lut_group[i]]; }',
++                'static const char *lut_src(int i) { return g100d_lut_group(i); }')
++    header, = (line for line in menu.splitlines() if line.startswith("    case LR_HEADER: { int g = lr_val[i]"))
++    menu = edit(menu, header, '''    case LR_HEADER: {
++        header_row(lut_src(lr_val[i+1]), y, lr_val[i]);
++        return;
++    }''')
++    menu = edit(menu, 'upper(b, lut_src(k), sizeof b);',
++                'upper(b, lut_src(k), sizeof b - 14);')
++    menu = edit(menu, 'lp_idx = want; int vb = want >= 0',
++                'if (!g100d_preview_ready(want)) return;\n    lp_idx = want; int vb = want >= 0')
++    menu = edit(menu, 'lut_preview_tick(); detail_preview_tick();',
++                'if (!compact && s == SC_LUT) lut_preview_tick();\n    detail_preview_tick();')
++    menu = edit(menu, 'm |= lp_want != lp_idx;',
++                'if (!compact && s == SC_LUT) m |= lp_want != lp_idx;')
++    start = menu.index('    if (want == lp_idx || now - lp_t < 220')
++    end = menu.index('    const u8 *pm = vb == 1', start)
++    menu = edit(menu, menu[start:end], '''#ifdef NOVA_BROWSE_CACHE
++    if (want == lp_idx || tc.drag) return;
++    int hit = g100d_preview_fetch(want, lp_tab, lp_patch, lp_wedge);
++    if (hit < 0 || (!hit && (now - lp_t < 220 || !g100d_preview_ready(want)))) return;
++    lp_idx = want;
++    if (hit == 1) {
++        lp_ok = 1;
++        for (int i = 0; i < 24; ++i) lp_orig[i] = RGB(CHART[i][0], CHART[i][1], CHART[i][2]);
++        return;
++    }
++    int vb = hit == 2 ? feat_lut_base(want) : want >= 0 ? feat_lut_preview(want, lp_tab) : -1;
++    lp_ok = vb >= 0;
++#else
++''' + menu[start:end] + '''#endif
++''')
++    menu = edit(menu, '#undef PM', '''#undef PM
++#ifdef NOVA_BROWSE_CACHE
++    if (lp_ok) g100d_preview_finish(want, lp_patch, lp_wedge, hit != 2);
++#endif''')
++    # Display the current title immediately, never another selection's colours.
++    menu = edit(menu, 'idx = lp_idx; char b[40];', 'idx = lp_want; char b[40];')
++    menu = edit(menu, 'ph, 4, lp_patch[i]);', 'ph, 4, lp_idx == idx ? lp_patch[i] : C_CARD);')
++    menu = edit(menu, 'if (lp_ok) { int t[6]', 'if (lp_ok && lp_idx == idx) { int t[6]')
++    menu = edit(menu, '22, lp_wedge[i]);', '22, lp_idx == idx ? lp_wedge[i] : C_CARD);')
++    menu = edit(menu, 'static void lut_op_changed(item *it) { (void)it; lp_idx',
++                'static void lut_op_changed(item *it) { (void)it; g100d_remember_opacity(); lp_idx')
++    menu = edit(menu, 'if (ui_lut_strength != o && cfg.lut) feat_apply_engine();',
++                'if (ui_lut_strength != o && cfg.lut) { g100d_remember_opacity(); feat_apply_engine(); }')
++    menu = edit(menu, 'menu_toast(cfg.lut ? g100d_lut_label(cfg.lut - 1) : "Live LUT off", 1200);',
++                '''menu_toast(idx >= 0 && cfg.lut != idx + 1 ? tr("Could not load LUT") :
++        cfg.lut ? g100d_lut_label(cfg.lut - 1) : "Live LUT off", 1200);''')
++    menu = edit(menu, 'fmt_int(t, ui_lut_strength); s_cat(b, t);',
++                'fmt_int(t, g100d_lut_opacity(idx)); s_cat(b, t);')
++    menu = edit(menu, '    int lines = (PV_Y + PV_H - 22 - (wy + 48)) / 19;',
++                '''    const card_details *detail = k == LR_LUT ? g100d_lut_details(idx) : 0;
++    int desc_y = wy + 48;
++    if (k == LR_LUT && idx == lp_idx && !lp_ok) h = "Could not load LUT";
++    if (detail) {
++        if (detail->desc[0]) h = detail->desc;
++        if (detail->author[0] || detail->version[0]) {
++            char credit[56] = {0};
++            s_cat(credit, detail->author);
++            if (detail->version[0]) {
++                if (*credit) s_cat(credit, "  ·  ");
++                s_cat(credit, detail->version);
++            }
++            g_textb_cfit(&F_XS, cx, desc_y, credit, C_ACCENT2, 0, PV_W - 28);
++            desc_y += 20;
++        }
++    }
++    int lines = (PV_Y + PV_H - 22 - desc_y) / 19;''')
++    return edit(menu, 'ui_wrap(&F_SM, h, PV_X + 14, wy + 48,',
++                'ui_wrap(&F_SM, h, PV_X + 14, desc_y,')
++
++
+ def generate(upstream, output):
+     upstream, output = Path(upstream), Path(output)
++    # Shadow the upstream declaration for every port translation unit.
++    # Keep pack numbering stable and reserve separate slots for both formats.
++    feat = (upstream / "feat.h").read_text(encoding="utf8")
++    feat = edit(feat, "#define MAXLUT 340",
++                '#include "card_lut.h"\n#define MAXLUT (LOOKS_PACK_RECORDS + 2 + CARD_GX3 + CARD_CUBES)')
++    (output / "feat.h").write_text(feat, encoding="utf8")
+     looks = (upstream / "looks.c").read_text(encoding="utf8")
+     counts = re.findall(r"(?m)^const int n_looks\s*=\s*(\d+)\s*;", looks)
+     if len(counts) != 1 or not 0 < int(counts[0]) <= 140:
+@@ -155,6 +256,7 @@ static int peek_film_step(int d)'''),
+     ]
+     for old, new in changes:
+         menu = edit(menu, old, new)
++    menu = card_lut_menu(menu)
+     menu = edit(menu, "static vrow vr[MAXR]; static int nvr; static const char *v_title, *v_sub; static spring knob[MAXR];",
+                 "static int nvr; static const char *v_title, *v_sub;")
+     menu = edit(menu, "static unsigned char lr_kind[MAXR]; static short lr_val[MAXR];",
