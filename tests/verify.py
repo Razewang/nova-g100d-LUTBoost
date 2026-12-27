@@ -5,6 +5,7 @@ import struct
 import sys
 
 from test_browse import verify
+from test_ui import verify_ui
 from test_card_lut import BUF, Camera, ROOT, external_tests
 
 
@@ -54,3 +55,4 @@ if __name__ == '__main__':
     stage, source = map(Path,sys.argv[1:])
     verify_shelf(stage, source)
     verify(stage, settings(True))
+    verify_ui(stage, settings())

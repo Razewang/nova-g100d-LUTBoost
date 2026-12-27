@@ -130,7 +130,7 @@ jobs:
           [[ "$TAG" =~ ^lb-[0-9a-f]{12}-[0-9a-f]{12}$ ]]
           [[ "$(sha256sum nova-g100d-LUTBoost.zip)" == "$(cat SHA256SUMS.txt)" ]]
           cat > notes.md <<EOF
-          下载 **nova-g100d-LUTBoost.zip**，将 SD 目录里的文件复制到已安装 NOVA 的 G100D 卡根目录。请先备份，同时更新两个 BIN。
+          下载 **nova-g100d-LUTBoost.zip**，将 SD 目录里的文件复制到已安装 NOVA 的 G100D 卡根目录。请先备份，配套更新 G100DLDR.BIN、NOVAUI.BIN 和 NOVALUTS.BIN。
 
           - S9 菜单、175 条胶片记录、11 款富士风格外置 LUT 和 11 份预览缓存。
           - 仅自动识别带有效 ID、名称、分类和输入基底的 CUB。详见 [格式与示例](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)。

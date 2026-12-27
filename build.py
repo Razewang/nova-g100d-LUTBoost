@@ -48,7 +48,9 @@ def prepare(root):
     header.write_text(text + f'''
 #ifdef NOVA_FILM_ONLY
 #undef NOVA_VERSION
-#ifdef NOVA_BROWSE_CACHE
+#ifdef NOVA_UI_SD
+#define NOVA_VERSION "{version} S9 F175C LB UI1"
+#elif defined(NOVA_BROWSE_CACHE)
 #define NOVA_VERSION "{version} S9 F175C LB"
 #else
 #define NOVA_VERSION "{version} S9 F175"
@@ -73,31 +75,33 @@ def assemble(work, args):
     env = {**os.environ,'NOVA_PACK':str(pack),'PYTHONUTF8':'1'}
     def run(*command):
         subprocess.run([sys.executable,'-B','-u',*map(str,command)],cwd=bridge,env=env,check=True)
-    run('arm.py','film175','film175c')
+    run('arm.py','film175','film175c_ref','film175c')
     build = bridge/'arm/film175c'
     stage = work/'package'
     sd = stage/'SD'
     shutil.copytree(ROOT/'presets/LUTS',sd/'LUTS')
-    for name in ('G100DLDR.BIN','NOVALUTS.BIN'):
+    for name in ('G100DLDR.BIN','NOVALUTS.BIN','NOVAUI.BIN'):
         shutil.copy2(build/name,sd/name)
     run('verify.py',sd,pack)
     files = {p.relative_to(sd).as_posix():digest(p) for p in sorted(sd.rglob('*')) if p.is_file()}
-    assert len(files) == 24
+    assert len(files) == 25
     assert len(list((sd/'LUTS').glob('*.CUB'))) == 11
     assert len(list((sd/'LUTCACHE').glob('*.NLP'))) == 11
     assert all(p.stat().st_size == 2048 for p in (sd/'LUTCACHE').glob('*.NLP'))
-    assert f'{version} S9 F175C LB'.encode() in (sd/'G100DLDR.BIN').read_bytes()
-    assert set(files) == {'G100DLDR.BIN','NOVALUTS.BIN'} | {
+    assert f'{version} S9 F175C LB UI1'.encode() in (sd/'G100DLDR.BIN').read_bytes()
+    assert set(files) == {'G100DLDR.BIN','NOVALUTS.BIN','NOVAUI.BIN'} | {
         'LUTS/'+p.name for p in (sd/'LUTS').glob('*.CUB')} | {
         'LUTCACHE/'+p.stem+'.NLP' for p in (sd/'LUTS').glob('*.CUB')}
     for f in ('LICENSE','THIRD_PARTY_NOTICES.md'):
         shutil.copy2(port/f,stage/f)
     shutil.copytree(port/'developer/licenses',stage/'developer/licenses')
-    for f in ('README.md','docs/header.txt','docs/external-luts.md','tools/lut_card.py'):
+    for f in ('README.md','docs/header.txt','docs/external-luts.md','docs/ui-bank.md','tools/lut_card.py'):
         (stage/f).parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(ROOT/f,stage/f)
     metadata = dict(version=version, upstream=CONFIG['repository'], port=args.commit, core=CONFIG['core'],
                     layout=json.loads((build/'result.json').read_text('utf8')),
+                    reference_layout=json.loads((build.parent/'film175c_ref/result.json').read_text('utf8')),
+                    ui_tests=json.loads((build/'ui-tests.json').read_text('utf8')),
                     input_pack_sha256=digest(pack), sd_sha256=files)
     (stage/'build.json').write_text(json.dumps(metadata,indent=2)+'\n',encoding='utf8',newline='\n')
     (stage/'SHA256SUMS.txt').write_text(''.join(f'{v}  SD/{k}\n' for k,v in files.items()),

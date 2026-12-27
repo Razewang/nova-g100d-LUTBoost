@@ -109,14 +109,14 @@ class Camera:
         u.reg_write(UC_ARM_REG_R0, ret & 0xffffffff)
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
-    def call(self, name, *args):
+    def call(self, name, *args, timeout=15000000, count=0):
         u = self.u
         for reg, val in zip(REGS, args):
             u.reg_write(reg, val)
         u.reg_write(UC_ARM_REG_SP, STACK)
         u.reg_write(UC_ARM_REG_LR, STOP | 1)
         try:
-            u.emu_start(self.sym[name] | 1, STOP, timeout=15000000)
+            u.emu_start(self.sym[name] | 1, STOP, timeout=timeout, count=count)
         except UcError as err:
             raise RuntimeError(f'{name} at {u.reg_read(UC_ARM_REG_PC):#x}') from err
         assert u.reg_read(UC_ARM_REG_PC) == STOP, name

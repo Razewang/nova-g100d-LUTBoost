@@ -1,7 +1,7 @@
 diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
 --- a/developer/s9_bridge/arm.py
 +++ b/developer/s9_bridge/arm.py
-@@ -3,13 +3,14 @@ import subprocess as sp,os,sys,re,json
+@@ -3,13 +3,15 @@
  here=Path(__file__).resolve().parent
  os.chdir(here)
  d=here/'arm';d.mkdir(exist_ok=True)
@@ -15,16 +15,17 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
  def save(p,s):p.write_text(s,encoding='utf8');return p
  def make(name):
 - slots=32 if name=='standard' else (int(name[5:]) if name.startswith('cache') else 0)
-+ film=name in ('film175','film175c')
++ film=name in ('film175','film175c','film175c_ref')
++ external=name=='film175c'
 + slots=16 if film else 32 if name=='standard' else (int(name[5:]) if name.startswith('cache') else 0)
   full=slots or name in ['menu','lean','trim']
   lean=slots or name in ['lean','trim']
   out=d/name;out.mkdir(exist_ok=True)
-@@ -19,6 +20,13 @@ def make(name):
+@@ -19,6 +21,13 @@
   for folder in [out,here,app/'src',pc,pc/'out',sim,sim/'out',up]:flags+=['-I',str(folder)]
   def run(args):return sp.check_output([cc,*args],text=True)
   srcs=[app/'src/entry.S',pc/'out/gfx_g100d_generated.c',pc/'out/ui_g100d_generated.c',pc/'menu_g100d_port.c',pc/'out/can_g100d_generated.c',up/'filmdb.c',up/'looks.c',pc/'out/assets.c',up/'lutc.c',up/'lut3d.c',up/'cube.c',pc/'feat_g100d.c',pc/'pages_g100d.c',sim/'i18n_g100d.c',app/'src/plat_g100d.c']
-+ if name=='film175c':
++ if name in ('film175c','film175c_ref'):
 +  flags+=['-DNOVA_BROWSE_CACHE']
 + if film:
 +  from film_pack import make_film_pack
@@ -34,7 +35,14 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   if name!='base':
    lang=read(sim/'i18n_g100d.c')
    lang=lang[:lang.index('extern const font')]+'const glyph *i18n_glyph(const font*f,unsigned cp,const u8**blob){return 0;}\n'+lang[lang.index('int i18n_wanted'):]
-@@ -58,9 +66,9 @@ def make(name):
+@@ -55,12 +64,16 @@
+     s=s.replace('if (keyis(key, n, "s9.on")) s9_enabled = num(&v) ? 1 : 0;','if (keyis(key, n, "s9.on")) s9_enabled = 1;')
+    srcs[7]=emit('assets.c',assets)
+    srcs+=[here/'hdf_g100d.c',here/'livend_g100d.c',emit('adapter.c',a),emit('s9.c',s)]
++ if external:
++  from ui_pack import install,BANK
++  flags+=['-DNOVA_UI_SD']
++  install(srcs,out,pc,up)
   objs=[]
   for p in srcs:
    o=out/(p.stem+'.o');objs.append(str(o))
@@ -47,7 +55,17 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   ld=read(app/'src/g100d_v9.ld')
   if lean and name!='standard':ld=ld.replace('*cube.o(', '*s9.o(.bss.rows .bss.nv .bss.nvpg .bss.subs .bss.lab .bss.val)\n        *cube.o(')
   if slots:
-@@ -84,7 +92,7 @@ def make(name):
+@@ -71,6 +84,9 @@
+  elif full:
+   ld=ld.replace('    /* Diagnostic state','''    .far_ldr (NOLOAD) : { __far_ldr_start = .; __far_ldr_end = .; } > LDR
+     /* Diagnostic state''')
++ if external:
++  ld=ld.replace('    .glyphcache (NOLOAD)', '''    .ui_bank (NOLOAD) : { . = ALIGN(64); *(.ui_bank) } > LDR
++    .glyphcache (NOLOAD)''')
+  def link(script,tag):
+   keep='s9_init s9_open s9_key s9_draw s9_touch s9_tick s9_cfg_save s9_cfg_line s9_native_poll gd_ui_msg_hook gd_ui_exec gd_menu_step gd_runtime_init'
+   if name!='standard':keep+=' nm_init toggle_lvf gd_ui_step'
+@@ -84,12 +100,15 @@
    wide=ld.replace('LENGTH = 0x40000','LENGTH = 0x90000').replace('0x05340000,','0x052F0000,').replace('LENGTH = 0x70000','LENGTH = 0x200000').replace('0x053E50C0','0x05480000')
    r=link(wide,tag)
    if r.returncode:sys.exit(r.stderr[-1350:])
@@ -56,7 +74,16 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   sy={x[2]:int(x[0],16) for line in nm.splitlines() if len(x:=line.split())==3}
   assert sy['__bss_start']%64==0
   for sym,val in re.findall(r'"(\w+_tramp)":\s+(0x\w+)',read(app/'src/build_app.py')):assert sy[sym]&~1==int(val,16)
-@@ -99,5 +107,24 @@ def make(name):
+  if full and name!='standard':
+-  for x in 'nm_items nm_values nm_s9_rows s9_draw gdart s9_key'.split():assert x in sy,x
++  for x in 'nm_items nm_values nm_s9_rows s9_draw s9_key'.split():assert x in sy,x
++  if external:
++   assert 'gdico' in sy and 'gdart' not in sy and 'asset_blob_s9' not in sy
++  else:assert 'gdart' in sy
+  if name=='standard':
+   for x in 'gd_font_service gd_worker gd_ui_msg_hook gd_runtime_init'.split():assert x in sy,x
+   for x in 'nm_items nm_values nm_s9_rows gdart asset_blob_s9 F_S9P_g'.split():assert x not in sy,x
+@@ -99,5 +118,29 @@
    assert tag=='layout' and sy['__cache_start']>=sy['__img_end'] and sy['__cache_end']<=sy['__bss_start']
    report['scratch']=sy['__cache_end']-sy['__cache_start']
    report['image_free_after_scratch']=sy['__bss_start']-sy['__cache_end']
@@ -67,6 +94,11 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
 +  sizes=sp.check_output([tool+'nm','-S',str(out/'layout.elf')],text=True)
 +  sz={x[3]:int(x[1],16) for line in sizes.splitlines() if len(x:=line.split())==4}
 +  if sz['g_lease_pool']<4*sz['slot0']:sys.exit('Insufficient canister pool')
++  if external:
++   if (sz['ui_words']!=BANK or sy['ui_words']%64 or sy['ui_words']<sy['__far_ldr_end']
++       or sy['ui_words']+BANK>sy['__cache_start']):sys.exit('Invalid UI bank layout')
++   report['ui_bank']=BANK
++   report['ui_file']=(out/'NOVAUI.BIN').stat().st_size
 +  candidate=out/'G100DLDR.BIN.tmp'
 +  sp.check_call([tool+'objcopy','-O','binary',str(out/'layout.elf'),str(candidate)])
 +  if candidate.stat().st_size!=used[0]:sys.exit('Unexpected SD application size')

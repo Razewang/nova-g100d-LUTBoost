@@ -9,19 +9,21 @@
 - **胶片架**保留 96 个条目及 93 个变体。资源包从 326 条中按引用提取 175 条，移除其余 151 条，保留应用内部必要的 V-Log 辅助表。
 - **Live LUT** 默认仅显示 11 张富士风格外置表，包括 ACROS、ASTIA/Soft、Classic Chrome、Classic Neg.、ETERNA BLEACH BYPASS、ETERNA/Cinema、PRO Neg.Std、PROVIA/Standard、REALA ACE、Velvia/Vivid 和 WDR。
 - **菜单预览**最多在内存保留 16 组色卡和介绍。每个 SD 缓存约 2 KiB。按 DISP 进入取景时暂停隐藏色卡计算。相机实际应用 LUT 仍读取原始色表，预览缓存只用于菜单。
+- **UI1 外置图标**把 S9 图标、经典菜单图标和胶卷标签字形放进 `NOVAUI.BIN`。两组资源轮流使用一个独立的 24 KiB 缓冲区。通用字体、中文缓存、LUT 预览和胶卷纹理缓存保留原容量。[内存、延迟测试与上机检查](docs/ui-bank.md)
 
 ## 安装与回退
 
 适用于已能运行 NOVA 的 DC-G100D V1.5。首次安装 NOVA 请先阅读 [G100D 移植项目](https://github.com/SodaPromise/nova-on-g100d) 的机型、版本和安装说明。
 
-1. 等相机停止写卡，关机。备份卡上的两个 BIN、LUTS、LUTCACHE 和 NOVA 配置文件。
-2. 在 Releases 下载 `nova-g100d-LUTBoost.zip`，解压后把 **SD 目录里的内容**复制到卡根目录。两个 BIN 要配套更新，合并 LUTS 和 LUTCACHE，覆盖同名文件前先保存自己的修改。发行包不含个人配置、安装器或 Flash 更新文件。
+1. 等相机停止写卡，关机。备份卡上已有的 NOVA 应用和资源 BIN、LUTS、LUTCACHE 和 NOVA 配置文件。
+2. 解压 `nova-g100d-LUTBoost.zip`，将 SD 目录里的 `G100DLDR.BIN`、`NOVAUI.BIN`、`NOVALUTS.BIN` 配套复制到卡根目录。合并 LUTS 和 LUTCACHE，覆盖同名文件前先保存自己的修改。发行包不含个人配置、安装器或 Flash 更新文件。
 3. 安全弹出，关机插卡，按原有方式重新载入 NOVA。打开 S9 的实时 LUT 或经典菜单的 Live LUT，进入 FUJIFILM 分组。仅移动光标浏览，按 SET 应用，按 DISP 检查取景。
-4. 如需回退，请关机后同时还原此前备份的两个 BIN 和自己的 LUT 文件。需要还原菜单选择时再恢复配置。
+4. 如需回退，请关机后还原此前备份的应用、配套资源和自己的 LUT 文件。旧版会忽略 `NOVAUI.BIN`。需要还原菜单选择时再恢复配置。
 
 ```text
 SD 卡根目录
 ├── G100DLDR.BIN
+├── NOVAUI.BIN
 ├── NOVALUTS.BIN
 ├── LUTS/
 │   ├── VLGACROS.CUB
