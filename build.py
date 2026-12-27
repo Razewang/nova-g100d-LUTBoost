@@ -49,7 +49,7 @@ def prepare(root):
 #ifdef NOVA_FILM_ONLY
 #undef NOVA_VERSION
 #ifdef NOVA_UI_SD
-#define NOVA_VERSION "{version} S9 F175C LB UI1"
+#define NOVA_VERSION "{version} S9 F175C LB UI2"
 #elif defined(NOVA_BROWSE_CACHE)
 #define NOVA_VERSION "{version} S9 F175C LB"
 #else
@@ -88,14 +88,15 @@ def assemble(work, args):
     assert len(list((sd/'LUTS').glob('*.CUB'))) == 11
     assert len(list((sd/'LUTCACHE').glob('*.NLP'))) == 11
     assert all(p.stat().st_size == 2048 for p in (sd/'LUTCACHE').glob('*.NLP'))
-    assert f'{version} S9 F175C LB UI1'.encode() in (sd/'G100DLDR.BIN').read_bytes()
+    assert f'{version} S9 F175C LB UI2'.encode() in (sd/'G100DLDR.BIN').read_bytes()
     assert set(files) == {'G100DLDR.BIN','NOVALUTS.BIN','NOVAUI.BIN'} | {
         'LUTS/'+p.name for p in (sd/'LUTS').glob('*.CUB')} | {
         'LUTCACHE/'+p.stem+'.NLP' for p in (sd/'LUTS').glob('*.CUB')}
     for f in ('LICENSE','THIRD_PARTY_NOTICES.md'):
         shutil.copy2(port/f,stage/f)
     shutil.copytree(port/'developer/licenses',stage/'developer/licenses')
-    for f in ('README.md','docs/header.txt','docs/external-luts.md','docs/ui-bank.md','tools/lut_card.py'):
+    for f in ('README.md','docs/header.txt','docs/external-luts.md','docs/ui-bank.md',
+              'docs/background.md','tools/lut_card.py','tools/make_background.ps1'):
         (stage/f).parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(ROOT/f,stage/f)
     metadata = dict(version=version, upstream=CONFIG['repository'], port=args.commit, core=CONFIG['core'],

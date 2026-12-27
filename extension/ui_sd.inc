@@ -6,6 +6,7 @@
 unsigned ui_words[UI_BANK_BYTES / 4] __attribute__((section(".ui_bank"), aligned(64)));
 unsigned ui_page;
 static unsigned ui_failed;
+#include "ui_background.inc"
 
 /* FNV-1a over little-endian words. Expected values are linked into the app,
  * never read from the SD file. The file contains no pointers or dimensions. */
@@ -38,7 +39,10 @@ static __attribute__((noinline)) int ui_prepare(unsigned want)
     p_fclose();
     if (ok) {
         ui_page = want;
-        if (want == UI_S9) ui_refresh_s9();
+        if (want == UI_S9) {
+            bg_load();
+            ui_refresh_s9();
+        }
     } else ui_failed |= 1u << want;
     return 1;  /* refresh after a load or a short/corrupt read */
 }

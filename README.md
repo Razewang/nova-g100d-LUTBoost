@@ -10,6 +10,7 @@
 - **Live LUT** 默认仅显示 11 张富士风格外置表，包括 ACROS、ASTIA/Soft、Classic Chrome、Classic Neg.、ETERNA BLEACH BYPASS、ETERNA/Cinema、PRO Neg.Std、PROVIA/Standard、REALA ACE、Velvia/Vivid 和 WDR。
 - **菜单预览**最多在内存保留 16 组色卡和介绍。每个 SD 缓存约 2 KiB。按 DISP 进入取景时暂停隐藏色卡计算。相机实际应用 LUT 仍读取原始色表，预览缓存只用于菜单。
 - **UI1 外置图标**把 S9 图标、经典菜单图标和胶卷标签字形放进 `NOVAUI.BIN`。两组资源轮流使用一个独立的 24 KiB 缓冲区。通用字体、中文缓存、LUT 预览和胶卷纹理缓存保留原容量。[内存、延迟测试与上机检查](docs/ui-bank.md)
+- **UI2 可选菜单背景**从卡根目录的 `NOVABG.BIN` 读取低亮度背景，显示在 S9 菜单列表及子页。无文件时保留原有黑底。背景与胶卷绘制复用临时区。[下载可选彩色示例（3,708 B）](https://raw.githubusercontent.com/Razewang/nova-g100d-LUTBoost/ui1-sd-assets/examples/NOVABG.BIN) · [生成与测试方法](docs/background.md)
 
 ## 安装与回退
 
@@ -24,6 +25,7 @@
 SD 卡根目录
 ├── G100DLDR.BIN
 ├── NOVAUI.BIN
+├── NOVABG.BIN      （可选）
 ├── NOVALUTS.BIN
 ├── LUTS/
 │   ├── VLGACROS.CUB

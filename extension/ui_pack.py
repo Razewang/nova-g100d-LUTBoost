@@ -132,12 +132,23 @@ def install(srcs, out, pc, up):
         return inc + edit(s, 'asset_blob + ic->off', 'UI_BYTES + ic->off')
 
     def can(s):
+        # Only can_draw uses these scratch columns. No film textures are evicted.
+        s = edit(s, 'static can_col cols[MAX_COLS];', '''static can_col cols[MAX_COLS] __attribute__((aligned(64)));
+_Static_assert(sizeof(cols) == UI_BG_MAX, "Unexpected film scratch size");
+unsigned char *ui_bg_storage(void) { return (unsigned char *)cols; }''')
+        s = edit(s, 'const slot *c = find_slot(film); if (!c) return;', '''const slot *c = find_slot(film); if (!c) return;
+    if (ui_bg_scale && ui_page != UI_CLASSIC) return;
+    ui_bg_scale = 0;''')
         # Never cache a canister painted with missing or wrong label textures.
         s = edit(s, 'slot *s = find_slot(film);', '''slot *s = find_slot(film);
     if (!s && ui_page != UI_CLASSIC) return 0;''')
         return inc + edit(s, 'asset_blob + g->off', 'UI_BYTES + g->off')
 
     def s9(s):
+        s = edit(s, 'g_clear(C9_BG);', 'ui_bg_draw();', 2)
+        s = edit(s, '#define C9_GREY   RGB(78,78,78)',
+                 '#define C9_GREY   (ui_bg_scale ? RGB(136,130,140) : RGB(78,78,78))')
+        s = edit(s, 'if (k & 1) {} else g_fill(', 'if ((k & 1) || ui_bg_scale) {} else g_fill(')
         s = s.replace('asset_blob_s9', 'UI_S9_ART')
         s = edit(s, 'glyph_1x(g,gdart,', 'glyph_1x(g,UI_GD_ART,')
         # Recompute cached row values when a deferred load finishes. Without

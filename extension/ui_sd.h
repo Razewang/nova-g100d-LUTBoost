@@ -6,3 +6,7 @@ extern unsigned ui_words[UI_BANK_BYTES / 4];
 #define UI_BYTES ((const unsigned char *)ui_words)
 unsigned ui_request(void);
 void ui_refresh_s9(void);
+enum { UI_BG_MAX = 8448 };
+extern unsigned ui_bg_scale;
+unsigned char *ui_bg_storage(void);
+void ui_bg_draw(void);
