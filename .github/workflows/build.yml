@@ -1,20 +1,19 @@
-name: Build NOVA LUTBoost
+name: Build NOVA LUTBoost UI2
 on:
   push:
-    branches: [main]
-  schedule:
-    - cron: '27 3,15 * * *'
+    branches: [ui1-sd-assets]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: lutboost-release
+  group: lutboost-ui2-release
   cancel-in-progress: false
 
 jobs:
   resolve:
+    if: github.ref == 'refs/heads/ui1-sd-assets'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -37,8 +36,8 @@ jobs:
           core=$(jq -er .core upstream.json)
           port=$(gh api "repos/$repo/commits/$branch" --jq '.sha')
           [[ "$port" =~ ^[0-9a-f]{40}$ && "$core" =~ ^[0-9a-f]{40}$ ]]
-          tag="lb-${port:0:12}-${GITHUB_SHA:0:12}"
-          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          tag="lb-ui2-${port:0:12}-${GITHUB_SHA:0:12}"
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
           exists=false
           if grep -Fxq "$tag" <<<"$tags"; then exists=true; fi
           printf 'port=%s\ncore=%s\ntag=%s\nexists=%s\n' "$port" "$core" "$tag" "$exists" >> "$GITHUB_OUTPUT"
@@ -46,7 +45,7 @@ jobs:
 
   build:
     needs: resolve
-    if: needs.resolve.outputs.exists != 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.resolve.outputs.exists != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -98,19 +97,20 @@ jobs:
           arm-none-eabi-gcc --version
           python -m pip install --only-binary=:all: -r requirements.txt
           python -B -u build.py --commit "$UPSTREAM"
+          (cd out && sha256sum -c SHA256SUMS.txt && mv nova-g100d-LUTBoost.zip nova-g100d-LUTBoost-UI2.zip && sha256sum nova-g100d-LUTBoost-UI2.zip > SHA256SUMS.txt)
           cat out/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: LUTBoost
+          name: LUTBoost-UI2
           path: |
-            out/nova-g100d-LUTBoost.zip
+            out/nova-g100d-LUTBoost-UI2.zip
             out/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
 
   publish:
     needs: [resolve, build]
-    if: github.ref == 'refs/heads/main' && needs.resolve.outputs.exists != 'true'
+    if: github.ref == 'refs/heads/ui1-sd-assets' && needs.resolve.outputs.exists != 'true'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: LUTBoost
+          name: LUTBoost-UI2
       - name: Publish the verified SD bundle
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,16 +127,17 @@ jobs:
           CORE: ${{ needs.resolve.outputs.core }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^lb-[0-9a-f]{12}-[0-9a-f]{12}$ ]]
-          [[ "$(sha256sum nova-g100d-LUTBoost.zip)" == "$(cat SHA256SUMS.txt)" ]]
+          [[ "$TAG" =~ ^lb-ui2-[0-9a-f]{12}-[0-9a-f]{12}$ ]]
+          [[ "$(sha256sum nova-g100d-LUTBoost-UI2.zip)" == "$(cat SHA256SUMS.txt)" ]]
           cat > notes.md <<EOF
-          下载 **nova-g100d-LUTBoost.zip**，将 SD 目录里的文件复制到已安装 NOVA 的 G100D 卡根目录。请先备份，配套更新 G100DLDR.BIN、NOVAUI.BIN 和 NOVALUTS.BIN。
+          下载 **nova-g100d-LUTBoost-UI2.zip**，将 SD 目录里的文件复制到已安装 NOVA 的 G100D 卡根目录。请先备份，配套更新 G100DLDR.BIN、NOVAUI.BIN 和 NOVALUTS.BIN。
 
-          - S9 菜单、175 条胶片记录、11 款富士风格外置 LUT 和 11 份预览缓存。
+          - S9 菜单 UI2：SD 外置图标、可选 \`NOVABG.BIN\` 菜单背景、175 条胶片记录、11 款富士风格外置 LUT 和 11 份预览缓存。
           - 仅自动识别带有效 ID、名称、分类和输入基底的 CUB。详见 [格式与示例](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)。
           - [G100D 上游](https://github.com/SodaPromise/nova-on-g100d/commit/$PORT) · [NOVA 核心](https://github.com/frxncyyy/nova/commit/$CORE) · [构建记录](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           - 自动构建已通过 ARM 模拟测试，仍需实机验证。
           EOF
-          gh release create "$TAG" nova-g100d-LUTBoost.zip SHA256SUMS.txt \
+          gh release create "$TAG" nova-g100d-LUTBoost-UI2.zip SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "NOVA G100D LUTBoost · F175C · ${PORT:0:8}" --notes-file notes.md
+            --prerelease --latest=false \
+            --title "NOVA G100D LUTBoost · S9 UI2 · F175C · ${PORT:0:8}" --notes-file notes.md
