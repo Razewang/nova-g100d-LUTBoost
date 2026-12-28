@@ -1,0 +1,26 @@
+name: Schedule NOVA LUTBoost UI2
+on:
+  schedule:
+    - cron: '37 3,15 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: lutboost-ui2-schedule
+  cancel-in-progress: false
+
+jobs:
+  dispatch-ui2:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch the S9 UI2 branch build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/dispatches" -f ref=ui1-sd-assets
+          echo "Dispatched build.yml on ui1-sd-assets." >> "$GITHUB_STEP_SUMMARY"
