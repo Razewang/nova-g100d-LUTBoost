@@ -2,7 +2,7 @@
 
 松下 LUMIX DC-G100D 的 NOVA 卡端应用修改版。保留 S9 中文菜单和胶片架，为外置 LUT 增加分类、中文介绍和 SD 卡预览缓存。
 
-[下载最新构建](https://github.com/Razewang/nova-g100d-LUTBoost/releases/latest) · [构建记录](https://github.com/Razewang/nova-g100d-LUTBoost/actions/workflows/build.yml) · [文件头模板](docs/header.txt)
+[下载 S9 UI2 预发行版（选择 lb-ui2-*）](https://github.com/Razewang/nova-g100d-LUTBoost/releases) · [构建记录](https://github.com/Razewang/nova-g100d-LUTBoost/actions/workflows/build.yml) · [文件头模板](docs/header.txt)
 
 ## 这版包含什么
 
@@ -17,7 +17,7 @@
 适用于已能运行 NOVA 的 DC-G100D V1.5。首次安装 NOVA 请先阅读 [G100D 移植项目](https://github.com/SodaPromise/nova-on-g100d) 的机型、版本和安装说明。
 
 1. 等相机停止写卡，关机。备份卡上已有的 NOVA 应用和资源 BIN、LUTS、LUTCACHE 和 NOVA 配置文件。
-2. 解压 `nova-g100d-LUTBoost.zip`，将 SD 目录里的 `G100DLDR.BIN`、`NOVAUI.BIN`、`NOVALUTS.BIN` 配套复制到卡根目录。合并 LUTS 和 LUTCACHE，覆盖同名文件前先保存自己的修改。发行包不含个人配置、安装器或 Flash 更新文件。
+2. 解压 `nova-g100d-LUTBoost-UI2.zip`，将 SD 目录里的 `G100DLDR.BIN`、`NOVAUI.BIN`、`NOVALUTS.BIN` 配套复制到卡根目录。合并 LUTS 和 LUTCACHE，覆盖同名文件前先保存自己的修改。发行包不含个人配置、安装器或 Flash 更新文件。
 3. 安全弹出，关机插卡，按原有方式重新载入 NOVA。打开 S9 的实时 LUT 或经典菜单的 Live LUT，进入 FUJIFILM 分组。仅移动光标浏览，按 SET 应用，按 DISP 检查取景。
 4. 如需回退，请关机后还原此前备份的应用、配套资源和自己的 LUT 文件。旧版会忽略 `NOVAUI.BIN`。需要还原菜单选择时再恢复配置。
 
