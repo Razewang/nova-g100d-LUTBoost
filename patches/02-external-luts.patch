@@ -9,7 +9,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
  #include "g9menu.h"   /* G9P */
  #include "boot.h"
  #include "i18n.h"
-@@ -594,10 +595,11 @@
+@@ -595,10 +596,11 @@
  int n_luts; char lut_name[MAXLUT][20]; unsigned char lut_group[MAXLUT];
  static u8 lut_tab[2187] FAR; static int lut_loaded = -1;            /* FAR: outside NOVA's image (plat.h) */
  #include "cube.h"
@@ -22,7 +22,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
  #ifndef __arm__
  void feat_ip_edit(u8 *image, u32 type)
  {
-@@ -620,78 +622,164 @@
+@@ -621,78 +623,164 @@
      u8 *rec = pack_record; u8 hd[8]; n_luts = 0;
      if (p_fopen(LUT_PATH) == 0) {                                     /* b21: card LUTs are listed also without the pack */
      if (p_fread(hd, 8) == 8 && hd[0] == 'N' && hd[1] == 'L' && hd[2] == 'U' && hd[3] == 'T' && (hd[6] | hd[7] << 8) == LUT_REC) {
@@ -244,7 +244,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      if (idx >= n_pack_luts && idx < first_gx3) { const u8 *t = vlog_lut[idx - n_pack_luts]; for (int i = 0; i < 2187; i++) dst[i] = t[i]; return 1; }
      if (idx >= first_gx3) {                                              /* a single .GX3 file */
          static char path[] = "a:\\LUT00.GX3"; int no = user_lut_no[idx - first_gx3]; path[6] = (char)('0' + no / 10); path[7] = (char)('0' + no % 10);
-@@ -777,11 +865,6 @@
+@@ -778,11 +866,6 @@
      if (idx >= first_cube && idx - first_cube < n_cubes) { const char *q = cube_names[idx - first_cube]; int k = 0; for (; q[k] && k < CUBE_NAME_LEN - 1; k++) d[k] = q[k]; d[k] = 0; return; }
      int no = user_lut_no[idx - first_gx3]; d[0] = 'L'; d[1] = 'U'; d[2] = 'T'; d[3] = (char)('0' + no / 10); d[4] = (char)('0' + no % 10); d[5] = '.'; d[6] = 'G'; d[7] = 'X'; d[8] = '3'; d[9] = 0;
  }
@@ -256,7 +256,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
  static int has_vlog(const char *t)
  {
      for (int i = 0; t[i]; i++) {
-@@ -793,21 +876,27 @@
+@@ -794,21 +877,27 @@
      }
      return 0;
  }
@@ -293,7 +293,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      int i = 0; while (i < n_base && !name_eq(base_name[i], n)) i++;
      if (i == n_base) { if (n_base >= MAXBASE) return; n_base++; }
      int k = 0; for (; n[k] && k < CUBE_NAME_LEN - 1; k++) base_name[i][k] = n[k]; base_name[i][k] = 0; base_val[i] = (u8)(v ? 1 : 0);
-@@ -840,7 +929,13 @@
+@@ -841,7 +930,13 @@
      int vb = cube_preview_only ? feat_lut_base(idx) : vlog_emu_for(feat_lut_base(idx));
      if (vb && idx >= first_cube && idx - first_cube < n_cubes && !cube_preview_only) {   /* .cube: sampled at the lifted points directly (not in the preview) */
          char path[24]; u32 wl; void *cube_work = p_scratch(&wl); cube_path(path, cube_names[idx - first_cube]);
@@ -308,7 +308,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      }
      if (!vb) return feat_lut_table(idx, dst);
      u32 wl; u8 *raw = (u8 *)p_scratch(&wl);                              /* the band buffer: free between menu frames */
-@@ -873,12 +968,21 @@
+@@ -874,12 +969,21 @@
  {
      cube_preview_only = 1; int ok = feat_lut_hw_table(idx, dst); cube_preview_only = 0;
      if (!ok) return -1;
@@ -332,7 +332,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      cfg.lut = lut1 < 0 || lut1 > n_luts ? 0 : lut1;
      int now = lut_vbase();
      if (now && !was) { look_stash = cfg.look; stash_on = 1; cfg.look = 0; }            /* the V-Log base replaces the film */
-@@ -889,7 +993,7 @@
+@@ -890,7 +994,7 @@
  {
      if (!feat_lut_is_card(idx)) return;
      int active = cfg.lut == idx + 1; char n[CUBE_NAME_LEN]; card_name(idx, n);
@@ -341,7 +341,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      base_store(n, vlog);
      if (active) feat_lut_select(idx + 1);
  }
-@@ -1082,7 +1186,17 @@
+@@ -1083,7 +1187,17 @@
      if (cfg.hud && cfg.sscan) { feat_sscan_text(b); if (cfg.look) { s_cat(b, "  ·  "); s_cat(b, look_get(cfg.look)->name); } return 1; }   /* Synchro Scan first: the camera shows the standard Tv */
      if (cfg.hud && (cfg.look || (cfg.lut > 0 && cfg.lut <= n_luts) || tone_active() || cfg.rec_limit_off)) {
          s_cat(b, cfg.look ? look_get(cfg.look)->name : (tone_active() ? "Tone" : "")); if (cfg.look && tone_active()) s_cat(b, tr(" +tone"));
@@ -360,14 +360,14 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
          if (cfg.rec_limit_off) s_cat(b, b[0] ? "  ·  no limit" : "No limit");
          return 1;
      }
-@@ -1156,12 +1270,14 @@
+@@ -1157,12 +1271,14 @@
  
  /* G100D settings. Keep the last verified NOVA.NEW as fallback.
   * Menu callbacks never write files. Only the background task commits changes. */
 +/* Accept old numeric IDs until lutfile/lutid/lutname has resolved the new index. */
 +#define CFG_LUT_LIMIT (326 + 2 + CARD_GX3 + CARD_CUBES)
  #define CFG_ITEMS(X) X(look,0,400) X(look_strength,0,100) X(look_sat,-100,60) X(look_colour,0,1) X(rec_limit_off,0,1) X(guides,0,8) X(guide_color,0,4) X(guide_dim,0,5) \
-     X(safe,0,2) X(theme,0,3) X(opacity,60,100) X(open_combo,0,2) \
+     X(safe,0,2) X(theme,0,3) X(opacity,60,100) X(open_combo,0,5) \
      X(t_contrast,-50,50) X(t_shadows,-50,50) X(t_highlights,-50,50) X(t_black,0,30) X(t_white,0,30) X(t_mid,-50,50) X(hud,0,1) X(splash,0,3) X(rec_frame2,0,1) \
      X(cm_s0,-100,100) X(cm_s1,-100,100) X(cm_s2,-100,100) X(cm_s3,-100,100) X(cm_s4,-100,100) X(cm_s5,-100,100) X(cm_s6,-100,100) X(cm_s7,-100,100) \
      X(film_var,0,4) X(grain,0,4) X(grain_type,0,1) X(lmonod,0,1) X(sscan_hz,2400,100000) X(cm_h0,-24,24) X(cm_h1,-24,24) X(cm_h2,-24,24) X(cm_h3,-24,24) X(cm_h4,-24,24) X(cm_h5,-24,24) X(cm_h6,-24,24) X(cm_h7,-24,24) \
@@ -376,7 +376,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      X(vq,0,3) X(open_gate,0,1) X(c24,0,3) X(sscan,0,1) X(lang,0,1)
  extern int og_uv; void og_uv_changed(void);
  /* settings that are not fields of cfg: {key, variable, min, max, default} */
-@@ -1171,6 +1287,7 @@
+@@ -1173,6 +1289,7 @@
  static config cfg_def;                                    /* the defaults, for out-of-range values */
  void feat_defaults(void)
  {
@@ -384,7 +384,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      grain_session = 0;
      p_memset(&cfg, 0, sizeof cfg);
      cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 1; cfg.sscan_hz = 5000;
-@@ -1198,6 +1315,24 @@
+@@ -1200,6 +1317,24 @@
      EXTRA_ITEMS(X)
  #undef X
      if (cfg.lut > 0 && cfg.lut <= n_luts) { p = s_cat(p, "lutname="); p = s_cat(p, lut_name[cfg.lut - 1]); *p++ = '\n'; *p = 0; }   /* the LUT list depends on the card: found again by name */
@@ -409,7 +409,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat(p, "lutbase."); p = s_cat(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
      p = s9_cfg_save(p);                                                  /* S9: options + My Menu (< 256 bytes) */
      {
-@@ -1260,6 +1395,9 @@
+@@ -1262,6 +1397,9 @@
      as_was_open = open;
      if (!as_force && now - as_check_t < 500) return;
      as_check_t = now;
@@ -419,7 +419,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      u32 h = fnv(nova_scratch, cfg_serialize(nova_scratch));
      if (h != as_seen) { as_seen = h; as_change_t = now; as_failed = 0; }
      if (h == as_written) { as_force = 0; as_failed = 0; return; }
-@@ -1310,6 +1448,7 @@
+@@ -1312,6 +1450,7 @@
  static void cfg_parse(char *buf)
  {
      char lutname[24]; lutname[0] = 0;
@@ -427,7 +427,7 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
      for (char *l = buf; *l;) {
          char *e = l; while (*e && *e != '=' && *e != '\n') e++;
          if (*e == '=' && *l != '#') { int v = 0, neg = 0, digits = 0; char *q = e + 1; if (*q == '-') { neg = 1; q++; } while (*q >= '0' && *q <= '9') { if (v <= 1000000) v = v * 10 + (*q - '0'); q++; digits++; } if (neg) v = -v;
-@@ -1323,16 +1462,61 @@
+@@ -1325,16 +1464,61 @@
              EXTRA_ITEMS(X)
  #undef X
              if (keyeq(l, "lutname", kl)) { int k = 0; for (const char *r = e + 1; *r && *r != '\n' && *r != '\r' && k < 19; r++) lutname[k++] = *r; lutname[k] = 0; }
@@ -492,10 +492,10 @@ diff --git a/developer/s9_bridge/sim/feat_g100d.c b/developer/s9_bridge/sim/feat
  }
  int cfg_load_result;                                                     /* 1 NOVA.CFG, 2 NOVA.NEW, 0 no file, -1 damaged (defaults) */
  void feat_load(void)
-@@ -1360,12 +1544,16 @@
- static char boot_note[4];
- const char *feat_boot_note(void) { return boot_note; }
- void feat_boot_apply(void) { feat_apply_look(); }
+@@ -1367,12 +1551,16 @@
+     if (cfg_load_result > 0 && feat_grain_level() > 0)
+         feat_grain_changed();
+ }
 -void feat_init(void) { n_base = 0; lut_loaded = -1; feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init(); }
 +void feat_init(void) {
 +    n_base = 0; lut_loaded = -1; feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init();

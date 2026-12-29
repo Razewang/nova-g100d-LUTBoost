@@ -35,7 +35,16 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   if name!='base':
    lang=read(sim/'i18n_g100d.c')
    lang=lang[:lang.index('extern const font')]+'const glyph *i18n_glyph(const font*f,unsigned cp,const u8**blob){return 0;}\n'+lang[lang.index('int i18n_wanted'):]
-@@ -55,12 +64,16 @@
+@@ -41,7 +50,7 @@
+      'int arm_txt(int x,int y,const char *s,u32 c,int size,int ratio,int draw){return arm_txt_cached(x,y,s,c,size,ratio,draw);}\nstatic int arm_txt_unused(int x,int y,const char *s,u32 c,int size,int ratio,int draw){',1)
+    from slim import pack_main_assets
+    can_src=read(pc/'out/can_g100d_generated.c')
+-   assets,gfx,can_src=pack_main_assets(assets,gfx,can_src)
++   if not external:assets,gfx,can_src=pack_main_assets(assets,gfx,can_src)
+    srcs[1]=emit('gfx.c',gfx)
+    srcs[4]=emit('can_g100d_generated.c',can_src)
+   if name=='standard':
+@@ -59,22 +68,29 @@
      s=s.replace('if (keyis(key, n, "s9.on")) s9_enabled = num(&v) ? 1 : 0;','if (keyis(key, n, "s9.on")) s9_enabled = 1;')
     srcs[7]=emit('assets.c',assets)
     srcs+=[here/'hdf_g100d.c',here/'livend_g100d.c',emit('adapter.c',a),emit('s9.c',s)]
@@ -55,7 +64,11 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   ld=read(app/'src/g100d_v9.ld')
   if lean and name!='standard':ld=ld.replace('*cube.o(', '*s9.o(.bss.rows .bss.nv .bss.nvpg .bss.subs .bss.lab .bss.val)\n        *cube.o(')
   if slots:
-@@ -71,6 +84,9 @@
+-  ld=ld.replace('    /* Diagnostic state','''    .far_ldr (NOLOAD) : { . = ALIGN(64); __far_ldr_start = .; *can_g100d_generated.o(.bss.cols) . = ALIGN(64); __far_ldr_end = .; } > LDR
++  ld=ld.replace('    /* Diagnostic state','''    .far_ldr (NOLOAD) : { . = ALIGN(64); __far_ldr_start = .; *can_g100d_generated.o(.bss.cols .bss.ramp_tab) . = ALIGN(64); __far_ldr_end = .; } > LDR
+     .glyphcache (NOLOAD) : { __cache_start = .; *(.glyphcache) __cache_end = .; } > LDR
+     ASSERT(__cache_end <= 0x053E50C0,"Glyph scratch overlaps diagnostic state")
+     /* Diagnostic state''')
   elif full:
    ld=ld.replace('    /* Diagnostic state','''    .far_ldr (NOLOAD) : { __far_ldr_start = .; __far_ldr_end = .; } > LDR
      /* Diagnostic state''')
@@ -65,7 +78,7 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   def link(script,tag):
    keep='s9_init s9_open s9_key s9_draw s9_touch s9_tick s9_cfg_save s9_cfg_line s9_native_poll gd_ui_msg_hook gd_ui_exec gd_menu_step gd_runtime_init'
    if name!='standard':keep+=' nm_init toggle_lvf gd_ui_step'
-@@ -84,12 +100,15 @@
+@@ -88,12 +104,15 @@
    wide=ld.replace('LENGTH = 0x40000','LENGTH = 0x90000').replace('0x05340000,','0x052F0000,').replace('LENGTH = 0x70000','LENGTH = 0x200000').replace('0x053E50C0','0x05480000')
    r=link(wide,tag)
    if r.returncode:sys.exit(r.stderr[-1350:])
@@ -83,7 +96,7 @@ diff --git a/developer/s9_bridge/arm.py b/developer/s9_bridge/arm.py
   if name=='standard':
    for x in 'gd_font_service gd_worker gd_ui_msg_hook gd_runtime_init'.split():assert x in sy,x
    for x in 'nm_items nm_values nm_s9_rows gdart asset_blob_s9 F_S9P_g'.split():assert x not in sy,x
-@@ -99,5 +118,29 @@
+@@ -103,5 +122,29 @@
    assert tag=='layout' and sy['__cache_start']>=sy['__img_end'] and sy['__cache_end']<=sy['__bss_start']
    report['scratch']=sy['__cache_end']-sy['__cache_start']
    report['image_free_after_scratch']=sy['__bss_start']-sy['__cache_end']
@@ -183,7 +196,7 @@ diff --git a/developer/s9_bridge/sim/s9_g100d.c b/developer/s9_bridge/sim/s9_g10
  #include "ui.h"
  /* phase 4: s9names.inc (Italian S9 names) is no longer compiled in: lang/it.txt carries it (gen/mkstrings.py, gen/mklang.py) */
  
-@@ -309,7 +310,7 @@ static int row_value(const row_t *r, char *b, int n, int *gr, int *ch)
+@@ -309,7 +310,7 @@
      case RK_NOVA: { item *it = nv[r->ref]; char t[24]; const char *v = nova_value(it, t); s_cpy(b, v, n);
          *gr = (it->flags & FL_RESEARCH) != 0; if (it->type == IT_SUB && !b[0]) *ch = 1; return b[0] ? 0 : -1; }
      case RK_FILM: { int f = cfg.look; if (f > 0 && f <= look_count()) s_cpy(b, look_get(f)->name, n); else s_cpy(b, "OFF", n); return 0; }
@@ -195,10 +208,10 @@ diff --git a/developer/s9_bridge/sim/s9_g100d.c b/developer/s9_bridge/sim/s9_g10
 diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
 --- a/developer/s9_bridge/task_port.py
 +++ b/developer/s9_bridge/task_port.py
-@@ -271,6 +271,13 @@ static void nova_sleep(u32 ms)
-     }
-     __asm__ volatile("dsb sy" ::: "memory");
- }''')
+@@ -325,6 +325,13 @@
+  edit('''        osd_copy_rows_clean(front, back, 0u, G100D_SCR_H);''', '''        u32 rh = g_evf_max_h > G100D_SCR_H ? g_evf_max_h : G100D_SCR_H;
+         g_evf_max_h = 0u;
+         osd_copy_rows_clean(front, back, 0u, rh);''')
 + # Public platform source predates the shared scratch buffers in sim/lut_bake.h.
 + # Match the simulator's use of phase A as the base and phase B as the output.
 + edit('static u32 scale_a[960] FAR;', 'static g100d_phase_scratch phase_a FAR;')
@@ -209,7 +222,7 @@ diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
   edit('''    u32 *osd = (u32 *)front;
      int sent = 0;
      for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
-@@ -282,7 +289,7 @@ static void nova_sleep(u32 ms)
+@@ -336,7 +343,7 @@
          s_band_hash[i] = hs;
          int dy0 = (y0 * 4) / 3;
          int dh  = (BAND_H * 4) / 3;
@@ -218,7 +231,7 @@ diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
          osd_flush_rows(front, dy0, dh);
          sent++;
      }''', '''    u32 *osd = (u32 *)front;
-@@ -880,7 +887,7 @@ static __attribute__((noinline)) void jpeg_update(int recording)
+@@ -946,7 +953,7 @@
      return !g_state.menu_open && !g_need_restore_fb && !g_touch_down &&
             !g_hold_active && !p_recording() && get_lcd_fbs(0, 0, 0) &&
             g_ticks_ms - g_last_input >= 4000u;
@@ -227,7 +240,7 @@ diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
  {
      u32 now = g_ticks_ms;
      if (p_recording() || g_touch_down || g_hold_active || !get_lcd_fbs(0, 0, 0)) return 0;
-@@ -889,10 +896,14 @@ static __attribute__((noinline)) void jpeg_update(int recording)
+@@ -955,10 +962,14 @@
      if (g_last_shutter && (now - g_last_shutter) < 3000u) return 0;
      if (g_state.menu_open) {
          if (s9_native_active() || g_need_restore_fb) return 0;
@@ -244,8 +257,8 @@ diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
   edit('''    if (g & GKEY_UP)                k |= K_UP;
      if (g & GKEY_DOWN)              k |= K_DOWN;
      if (g & (GKEY_LEFT | GKEY_DIAL_L))  k |= K_LEFT;
-@@ -1043,7 +1054,12 @@ static __attribute__((noinline)) void jpeg_update(int recording)
-             kbuf[3] |= g_replay_bits;
+@@ -1155,7 +1166,12 @@
+             }
          }
      }''')
 - edit('static g100d_phase_scratch phase_b;', 'static g100d_phase_scratch phase_b FAR;')
@@ -258,3 +271,44 @@ diff --git a/developer/s9_bridge/task_port.py b/developer/s9_bridge/task_port.py
   edit('    ensure_disp_hook();\n\n    if (!p_recording()) jpeg_attach();', '''    ensure_disp_hook();
      if (!g_ui_hook_ok) {
          gd_ui_orig = (gd_disp_fn_t)0x04C37A8Bu;
+diff --git a/developer/s9_bridge/slim.py b/developer/s9_bridge/slim.py
+--- a/developer/s9_bridge/slim.py
++++ b/developer/s9_bridge/slim.py
+@@ -98,7 +98,7 @@
+  return lens
+ 
+ 
+-def pack_main_assets(assets, gfx, can):
++def pack_main_assets(assets, gfx, can, *, resident=False):
+  """Lossless Row-XOR + 4-bit RLE + 12-bit Canonical Huffman compression of asset_blob.
+ 
+  Verified 100% pixel-for-pixel identical across every glyph and icon at build time.
+@@ -150,6 +150,10 @@
+ 
+  table_re = re.compile(r"((?:static const glyph F_(?!S9)\w+|const icon icons_M)\[\]=\{)([^;]+)(\};)")
+  rec_re = re.compile(r"\{(\d+)((?:,-?\d+)+)\}")
++
++ if resident:
++  # sd label bitmaps and icons use separate RLE banks, with byte offsets.
++  table_re = re.compile(r"(static const glyph F_(?:XS|SM|MD|MDB|LG|ROW|XL)_g\[\]=\{)([^;]+)(\};)")
+ 
+  # Pass 1: decode all glyphs & icons and build Row-XOR RLE token streams
+  items = {}
+@@ -402,6 +406,17 @@
+     }
+ }"""
+ 
++ if resident:
++  # Keep the SD icon decoder and canister code unchanged. Only the
++  # resident text path accepts bit offsets into the compressed asset_blob.
++  assert len(items) == 714, "Unexpected resident font count"
++  assert gfx.count("static void glyph_draw(") == 1
++  assert gfx.count("glyph_draw(&g, UI_BYTES,") == 1
++  gfx = gfx.replace("static void glyph_draw(", huff_c + "\nstatic void sd_glyph_draw(")
++  gfx = gfx.replace("glyph_draw(&g, UI_BYTES,", "sd_glyph_draw(&g, UI_BYTES,")
++  print(f"Resident fonts {len(orig_blob)} -> {len(packed_blob)} B (+{528+len(long_syms)} B table, {len(items)} checked)")
++  return assets, gfx, can
++
+  old_gd_re = re.compile(r"static void glyph_draw\(const glyph \*g, const u8 \*blob, int x, int ytop, u32 c\)\s*\{.*?\n\}", re.S)
+  gfx, ngd = old_gd_re.subn(lambda _: huff_c, gfx, count=1)
+  assert ngd == 1, "glyph_draw replacement failed"

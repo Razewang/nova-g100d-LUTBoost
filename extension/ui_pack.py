@@ -194,3 +194,10 @@ unsigned ui_request(void)
     return UI_CLASSIC;
 }
 ''')
+
+    # NOVAUI.BIN must already have been packed from the original RLE bytes.
+    from slim import pack_main_assets
+    assets, gfx, _ = pack_main_assets((out/'assets.c').read_text('utf8'),
+                                      (out/'gfx.c').read_text('utf8'), None, resident=True)
+    (out/'assets.c').write_text(assets, encoding='utf8')
+    (out/'gfx.c').write_text(gfx, encoding='utf8')

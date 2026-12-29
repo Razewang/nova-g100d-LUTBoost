@@ -4,6 +4,23 @@
 
 [下载 S9 UI2 预发行版（选择 lb-ui2-*）](https://github.com/Razewang/nova-g100d-LUTBoost/releases) · [构建记录](https://github.com/Razewang/nova-g100d-LUTBoost/actions/workflows/build.yml) · [文件头模板](docs/header.txt)
 
+## V0.914 S9 UI2 · 已通过 G100D 实机测试
+
+适用于已能运行 NOVA 的 **DC-G100D V1.5**。本次实测版本在关于页显示 `V0.914 S9 F175C LB UI2`。
+
+- 常驻的 714 个字形使用无损压缩。相比 V0.913 UI2，映像区多出 **25 KiB**，编译后余量为 48,576 B。外置图标、菜单背景、175 条胶片记录和预览缓存容量保持不变。
+- 支持 Fn2–Fn4、短按或长按呼出、直接进入胶片架。合入上游的电子取景器缩放、菜单交互和开机 JPEG 颗粒恢复更新。
+
+### 升级与回退
+
+下载 `nova-g100d-LUTBoost-UI2.zip`。等相机停止写卡后关机，先备份卡上的 NOVA 文件。只复制压缩包内 `SD` 目录的内容到卡根目录，无需重新刷写固件。
+
+- **从配套 V0.913 LUTBoost UI2 升级**，原有 `NOVAUI.BIN` 和 `NOVALUTS.BIN` 与本包一致时，只需替换 `G100DLDR.BIN`。
+- **从标准版或其他版本切换**，请同时更新 `G100DLDR.BIN`、`NOVALUTS.BIN` 和 `NOVAUI.BIN`。合并 `LUTS` 和 `LUTCACHE`，保留个人修改。
+- 可继续使用原有 `NOVABG.BIN` 和配置文件。回退时关机还原此前备份的应用、资源和配置。
+
+本次实测主程序 SHA-256 为 `57c95ec0b117f05748227abffc3c8427ddabe90ae4509fbb72d7255c3a5d3e62`。后续自动构建的测试状态以各自发布说明为准。
+
 ## 这版包含什么
 
 - **胶片架**保留 96 个条目及 93 个变体。资源包从 326 条中按引用提取 175 条，移除其余 151 条，保留应用内部必要的 V-Log 辅助表。
@@ -12,14 +29,9 @@
 - **UI1 外置图标**把 S9 图标、经典菜单图标和胶卷标签字形放进 `NOVAUI.BIN`。两组资源轮流使用一个独立的 24 KiB 缓冲区。通用字体、中文缓存、LUT 预览和胶卷纹理缓存保留原容量。[内存、延迟测试与上机检查](docs/ui-bank.md)
 - **UI2 可选菜单背景**从卡根目录的 `NOVABG.BIN` 读取低亮度背景，显示在 S9 菜单列表及子页。无文件时保留原有黑底。背景与胶卷绘制复用临时区。[下载可选彩色示例（3,708 B）](https://raw.githubusercontent.com/Razewang/nova-g100d-LUTBoost/ui1-sd-assets/examples/NOVABG.BIN) · [生成与测试方法](docs/background.md)
 
-## 安装与回退
+## SD 卡目录
 
 适用于已能运行 NOVA 的 DC-G100D V1.5。首次安装 NOVA 请先阅读 [G100D 移植项目](https://github.com/SodaPromise/nova-on-g100d) 的机型、版本和安装说明。
-
-1. 等相机停止写卡，关机。备份卡上已有的 NOVA 应用和资源 BIN、LUTS、LUTCACHE 和 NOVA 配置文件。
-2. 解压 `nova-g100d-LUTBoost-UI2.zip`，将 SD 目录里的 `G100DLDR.BIN`、`NOVAUI.BIN`、`NOVALUTS.BIN` 配套复制到卡根目录。合并 LUTS 和 LUTCACHE，覆盖同名文件前先保存自己的修改。发行包不含个人配置、安装器或 Flash 更新文件。
-3. 安全弹出，关机插卡，按原有方式重新载入 NOVA。打开 S9 的实时 LUT 或经典菜单的 Live LUT，进入 FUJIFILM 分组。仅移动光标浏览，按 SET 应用，按 DISP 检查取景。
-4. 如需回退，请关机后还原此前备份的应用、配套资源和自己的 LUT 文件。旧版会忽略 `NOVAUI.BIN`。需要还原菜单选择时再恢复配置。
 
 ```text
 SD 卡根目录
@@ -85,7 +97,7 @@ python tools/lut_card.py original.cube TRIP01.CUB --id TRIP01 --name "海边日�
 
 ## 自动构建
 
-GitHub Actions 每天两次检查 [上游 S9 beta 分支](https://github.com/SodaPromise/nova-on-g100d/tree/beta)。本仓库 main 更新和手动运行也会触发检查。构建使用上游源码、与版本匹配的资源包和 [upstream.json](upstream.json) 固定的 NOVA 核心提交。补丁冲突、资源校验失败、胶片布局不兼容、内存越界或 ARM 测试失败时停止发布，保留上一版。
+GitHub Actions 每天两次检查 [上游 S9 beta 分支](https://github.com/SodaPromise/nova-on-g100d/tree/beta)。推送到 UI2 分支 `ui1-sd-assets` 或手动运行也会触发检查。构建使用上游源码、与版本匹配的资源包和 [upstream.json](upstream.json) 固定的 NOVA 核心提交。补丁冲突、资源校验失败、胶片布局不兼容、内存越界或 ARM 测试失败时停止发布，保留上一版。
 
 本地需要 Git、Python 3.11 以上和 GNU Arm Embedded 10-2020-q4-major（GCC 10.2.1），将 `arm-none-eabi-gcc` 等工具加入 PATH。使用干净的源仓库，默认复现已记录的基线。传入 `--commit` 和完整的上游提交号可构建其他兼容版本。
 
@@ -96,7 +108,7 @@ python -m pip install -r requirements.txt
 python -B build.py
 ```
 
-产物在 `out/`。上游差异在 [patches](patches)，外置 LUT、菜单缓存和胶片提取代码在 [extension](extension)。测试通过只代表完成了模拟验证。F175C 基线已有实机反馈，带严格筛选的 LUTBoost 及后续自动构建仍需在自己的相机上确认。
+产物在 `out/`。上游差异在 [patches](patches)，外置 LUT、菜单缓存和胶片提取代码在 [extension](extension)。自动构建执行 ARM 字形逐像素校验、菜单画面对照、背景切换和 LUT 回归测试。
 
 ## 上游项目与致谢
 
