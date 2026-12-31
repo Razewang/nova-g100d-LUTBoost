@@ -1,0 +1,1367 @@
+--- a/developer/s9_bridge/arm.py
++++ b/developer/s9_bridge/arm.py
+@@ -16,7 +16,7 @@
+  lean=slots or name in ['lean','trim']
+  out=d/name;out.mkdir(exist_ok=True)
+  def emit(file,s):return save(out/file,s)
+- flags=['-mcpu=cortex-a7','-mthumb','-Os','-ffreestanding','-nostdlib','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-DCUBE_HOST','-fstack-usage']
++ flags=['-DS239_E4','-DS239_E5','-mcpu=cortex-a7','-mthumb','-Os','-ffreestanding','-nostdlib','-ffunction-sections','-fdata-sections','-fno-builtin','-fno-exceptions','-DCUBE_HOST','-fstack-usage']
+  if not full:flags+=['-DNOVA_NO_S9']
+  for folder in [out,here,app/'src',pc,pc/'out',sim,sim/'out',up]:flags+=['-I',str(folder)]
+  def run(args):return sp.check_output([cc,*args],text=True)
+@@ -36,7 +36,7 @@
+  if full:
+   emit('preview_version.h',read(pc/'preview_version.h'))
+   from task_port import port
+-  srcs[14]=emit('plat_g100d.c',port(read(srcs[14])))
++  srcs[14]=emit('plat_g100d.c',port(read(srcs[14]))+'\n#include "scope239.inc"\n')
+   srcs[12]=pc/'pages_g100d.c'
+   assets=read(pc/'out/assets.c')
+   if lean:
+@@ -72,6 +72,21 @@
+   from ui_pack import install,BANK
+   flags+=['-DNOVA_UI_SD']
+   install(srcs,out,pc,up)
++ platform=out/'plat_g100d.c'
++ body=read(platform)
++ for old,new in [
++   ('u32 disp_swap_should_freeze(void *eglsurf, u32 *idxp)', 'static void bars_present(u32 surface);\nu32 disp_swap_should_freeze(void *eglsurf, u32 *idxp)'),
++   ('    if ((cfg.guides || cfg.safe) && !g_lease_used)', '    bars_present((u32)eglsurf);\n    if ((cfg.guides || cfg.safe) && !g_lease_used)'),
++   ('    /* 6. Main UI & HUD loop', '    extern void pb239_auto_boot(void);\n    pb239_auto_boot();\n    /* 6. Main UI & HUD loop')]:
++  assert body.count(old)==1,old
++  body=body.replace(old,new)
++ body=body.replace('static void bars_present(u32 surface);',
++   'static void bars_present(u32 surface);\nstatic int live_aspect(void);\nstatic void live_guide(u32*,u32,u32);\nstatic void frame_preview(u32);')
++ old='    if ((cfg.guides || cfg.safe) && !g_lease_used)'
++ assert body.count(old)==1
++ body=body.replace(old,'    if (live_aspect() && !g_lease_used) frame_preview((u32)eglsurf);\n    else if (!scope239_on() && (cfg.guides || cfg.safe) && !g_lease_used)')
++ body='extern int scope239_on(void);\n'+body
++ save(platform,body)
+  objs=[]
+  for p in srcs:
+   o=out/(p.stem+'.o');objs.append(str(o))
+@@ -96,6 +111,10 @@
+   if name!='standard':keep+=' nm_init toggle_lvf gd_ui_step'
+   opt=['-Wl,-u,'+x for x in keep.split()] if full else []
+   return sp.run([cc,'-mcpu=cortex-a7','-mthumb','-nostdlib','-Wl,--gc-sections',*opt,'-Wl,-Map='+str(out/(tag+'.map')),'-T',str(emit(tag+'.ld',script)),'-o',str(out/(tag+'.elf')),*objs,'-lgcc'],text=True,capture_output=True)
++ ld=ld.replace('    .glyphcache (NOLOAD)', '''    .cinema (NOLOAD) : { . = ALIGN(64); __bars_start = .; *(.cinema) __bars_end = .; } > LDR
++    ASSERT(__bars_end - __bars_start == 24576,"Invalid mask ownership region")
++    .glyphcache (NOLOAD)''')
++ ld=ld.replace('__far_ldr_end = .;', '. = ALIGN(64); __av_start = .; *(.frame_work) . = ALIGN(64); __av_end = .; __far_ldr_end = .;')
+  tag='layout'
+  r=link(ld,tag)
+  if r.returncode:
+--- /dev/null
++++ b/developer/s9_bridge/bars239.inc
+@@ -0,0 +1,178 @@
++/* E4. No writes to the video stream or the decoder's frame data.
++ * A pending match is consumed by one UHD playback start. We keep tokens for
++ * equality only. No player address is dereferenced after its callback. */
++typedef struct {
++    volatile u32 pending, stamp, candidate, accepted, active;
++    volatile u32 matched, pairs, starts, stops, painted, dropped, display;
++#ifdef S239_E5
++    volatile u32 synced, sync_fail, refilled, retained, missed, zero_alpha;
++#endif
++} bars_state;
++static bars_state bars;
++
++static void bars_clear(void)
++{
++    bars.pending=0;
++    bars.candidate=bars.accepted=bars.active=0;
++}
++static void bars_mode_reset(void)
++{
++    bars_clear();
++    bars.matched=bars.pairs=bars.starts=bars.stops=0;
++    bars.painted=bars.dropped=bars.display=0;
++#ifdef S239_E5
++    bars.synced=bars.sync_fail=bars.refilled=bars.retained=bars.missed=bars.zero_alpha=0;
++#endif
++}
++#include "screen.inc"
++static void bars_video(u32 self, const u32 *video, u32 ret)
++{
++    if (pb_diag.mode!=3) return;
++    bars.active=bars.accepted=bars.candidate=0;
++    if (ret && video && self && fits_pending(video[1],video[2]))
++        bars.candidate=self;
++    else bars.pending=0;
++}
++static void bars_stream(u32 self, const u32 *info, u32 ret)
++{
++    if (pb_diag.mode!=3) return;
++    bars.accepted=0;
++    if (!ret && self && info && self==bars.candidate && fits_pending(info[6],info[7])) {
++        bars.accepted=self;
++        bars.pairs++;
++    } else bars_clear();
++}
++typedef u32 (*bars_transition)(u32);
++static u32 bars_start(u32 self)
++{
++    u32 ret=((bars_transition)0x05961DD8u)(self);
++    int show=pb_diag.mode==3 && !ret && self && bars.accepted==self &&
++             bars.pending && (u32)(g_ticks_ms-bars.stamp)<=3000u;
++    video_playing=ret?0:self;
++    mask_recipe=show?bars.pending:0;
++    bars.pending=bars.accepted=bars.candidate=0;
++    bars.active=show?self:0;
++    if (show) bars.starts++;
++    return ret;
++}
++static u32 bars_stop(u32 self)
++{
++    if(self==video_playing)video_playing=0;
++    if (self && (self==bars.active || self==bars.candidate || self==bars.accepted)) {
++        if (self==bars.active) bars.stops++;
++        bars_clear();
++    }
++    return ((bars_transition)0x05962144u)(self);
++}
++
++/* Only touch the back buffer of the surface currently being exchanged.
++ * Remember runs of zero pixels belonging to us. Ordinary opaque black, icons,
++ * progress bars and any later non-marker changes from the UI are left intact. */
++#define MASK_BLACK 0x000000FEu
++typedef struct { u32 fb, count; } mask_slot;
++static mask_slot masks[4];
++#ifndef S239_E5
++#define MASK_LIMIT 1536u
++static u32 spans[4][MASK_LIMIT] __attribute__((section(".cinema"),aligned(64)));
++#endif
++static u32 mask_dirty;
++static int mask_target(u32 address,u32 surface,u32 *back,u32 h)
++{
++    u32 mgr=*(volatile u32 *)(address+0x2c);
++    if (!surface || (mgr&3) || mgr<0x04000000u || mgr>=0x0fffffe0u ||
++        *(volatile u32 *)(mgr+4)!=surface) return 0;
++    u32 index=*(volatile u16 *)(mgr+0xe);
++    u32 a=*(volatile u32 *)(mgr+16)&~0x10000000u;
++    u32 b=*(volatile u32 *)(mgr+20)&~0x10000000u;
++    u32 bytes=h*4096u;
++    if (index>1 || ((a|b)&255) || a<0x04000000u || b<0x04000000u ||
++        a>=0x0f000000u || b>=0x0f000000u || (a>b?a-b:b-a)<bytes ||
++        (a<0x053F0000u && a+bytes>0x05340000u) ||
++        (b<0x053F0000u && b+bytes>0x05340000u)) return 0;
++    *back=index?b:a;
++    return 1;
++}
++#ifdef S239_E5
++#include "stable239.inc"
++#else
++static void mask_erase(u32 *fb,u32 slot,u32 w,u32 h)
++{
++    u32 previous=~0u,keep=0;
++    for (u32 i=0;i<masks[slot].count;i++) {
++        u32 run=spans[slot][i], y=run>>20;
++        u32 l=(run>>10)&1023u, r=(run&1023u)+1;
++        /* A shared surface can change from full to half-height EVF.
++         * Do not address out-of-range rows. Defer until accessible again. */
++        if (y>=h || l>=w) { spans[slot][keep++]=run; continue; }
++        if (r>w) { spans[slot][keep++]=(y<<20)|(w<<10)|(r-1); r=w; }
++        if (previous!=y) {
++            if (previous!=~0u) dcache_clean(fb+previous*1024u,w*4);
++            dcache_clean_inv(fb+y*1024u,w*4);
++            previous=y;
++        }
++        u32 *row=fb+y*1024u;
++        for (u32 x=l;x<r;x++) if (row[x]==MASK_BLACK) row[x]=0;
++    }
++    if (previous!=~0u) dcache_clean(fb+previous*1024u,w*4);
++    masks[slot].count=keep;
++}
++static int mask_draw(u32 *fb,u32 slot,u32 w,u32 h,u32 start,u32 thickness)
++{
++    u32 n=masks[slot].count;
++    for (u32 j=0;j<thickness*2u;j++) {
++        u32 y=j<thickness ? start+j : h-start-thickness+(j-thickness);
++        u32 *row=fb+y*1024u;
++        dcache_clean_inv(row,w*4);
++        for (u32 x=0;x<w;) {
++            while (x<w && row[x]) ++x;
++            if (x==w) break;
++            if (n==MASK_LIMIT) {
++                dcache_clean(row,w*4);
++                masks[slot].count=n;
++                mask_erase(fb,slot,w,h);
++                return 0;
++            }
++            u32 left=x;
++            do { row[x++]=MASK_BLACK; } while (x<w && !row[x]);
++            spans[slot][n++]=(y<<20)|(left<<10)|(x-1);
++        }
++        dcache_clean(row,w*4);
++    }
++    int changed=n!=masks[slot].count;
++    masks[slot].count=n;
++    return changed;
++}
++
++static __attribute__((noinline)) void bars_present(u32 surface)
++{
++    u32 owner=bars.active;
++    if (!owner && !mask_dirty) return;
++    u32 dm=g100d_disp_mode();
++    if (dm!=0 && dm!=1 && dm!=12) return;
++    u32 h=g100d_mode_total_h(dm), w=dm?1024u:960u;
++    u32 back=0;
++    if (!mask_target(G100D_UI_LCD_MGR_RAM,surface,&back,h) &&
++        !(dm && mask_target(G100D_UI_EVF_MGR_RAM,surface,&back,h))) return;
++    u32 hit=4,empty=4;
++    for (u32 i=0;i<4;i++) {
++        if (masks[i].fb==back) hit=i;
++        if (!masks[i].count) empty=i;
++    }
++    if (hit==4) hit=empty;
++    if (hit==4) { bars.dropped++; return; }
++    masks[hit].fb=back;
++    u32 *fb=(u32 *)back;
++    if (masks[hit].count) mask_erase(fb,hit,w,h);
++    if (owner && owner==bars.active && pb_diag.mode==3 &&
++        !g_state.menu_open && !g_lease_used && !p_recording()) {
++        /* 960x540 -> 960x402; EVF 1024x576 -> 1024x428, or half. */
++        u32 start=dm==0?50u:dm==1?96u:48u;
++        u32 thick=dm==0?69u:dm==1?74u:37u;
++        if (mask_draw(fb,hit,w,h,start,thick)) {
++            if (owner!=bars.active || pb_diag.mode!=3) mask_erase(fb,hit,w,h);
++            else { bars.painted++; bars.display=dm; }
++        } else bars.dropped++;
++    }
++    mask_dirty=masks[0].count|masks[1].count|masks[2].count|masks[3].count;
++}
++#endif
+--- /dev/null
++++ b/developer/s9_bridge/framing.inc
+@@ -0,0 +1,250 @@
++/* M1: native MP4 geometry is kept in the muxer.  The conformance window
++ * is expressed in luma pixels here, and in progressive 4:2:0 units in SPS. */
++#ifdef NOVA_UI_SD
++enum { FRAME_COUNT=10, PB_SLOTS=16 };
++#else
++/* Non-shipping LUT and UI comparison executables retain their full
++ * resident glyph packs. Their fixtures do not load movies. */
++enum { FRAME_COUNT=10, PB_SLOTS=4 };
++#endif
++typedef struct { u16 w,h,left,top; } window_t;
++static const char *const frame_name[FRAME_COUNT]={
++ "16:9","2.39:1","2:1","1.85:1","2.35:1","2.40:1","4:3","1:1","4:5","9:16"
++};
++static const u16 widths[]={3840,1920,1280}, heights[]={2160,1080,720};
++static const u16 wide_height[3][6]={
++ {2160,1608,1920,2076,1636,1600},
++ {1080,804,960,1036,816,800},
++ {720,536,640,692,544,532}
++};
++static const u16 narrow_width[3][4]={
++ {2880,2160,1728,1216},{1440,1080,864,608},{960,720,576,406}
++};
++static int resolution(u32 w,u32 h) {
++    if (w==3840 && h==2160) return 0;
++    if (w==1920 && (h==1080 || h==1088)) return 1;
++    if (w==1280 && h==720) return 2;
++    return -1;
++}
++static window_t framing(unsigned fmt,unsigned ratio) {
++    window_t v={widths[fmt],heights[fmt],0,0};
++    if (ratio<6) {
++        v.h=wide_height[fmt][ratio];
++        v.top=(heights[fmt]-v.h)/2;
++    } else {
++        v.w=narrow_width[fmt][ratio-6];
++        /* Unaligned left crop is rounded down by common AVC decoders.
++         * Keep the requested width, putting the residual on the right. */
++        v.left=(((widths[fmt]-v.w)/2+31)/64)*64;
++    }
++    return v;
++}
++static u32 full_frame(unsigned fmt, unsigned ratio) { return (fmt<<8)|ratio; }
++
++typedef struct { u8 bytes[256]; unsigned pos,end; } av_bits;
++typedef struct {
++    av_bits in,out;
++    u8 result[256];
++    volatile u32 busy;
++} frame_work;
++typedef struct { u8 bytes[256]; u32 len; } __attribute__((aligned(64))) pb_slot;
++static struct {
++    frame_work rec,pb;
++    pb_slot slots[PB_SLOTS];
++} fw_area __attribute__((section(".frame_work"),aligned(64)));
++
++static u32 take(av_bits *b,u32 count) {
++    if (count>32 || b->pos+count>b->end) { b->pos=b->end+1; return 0; }
++    u32 x=0;
++    while(count--) { u32 t=b->pos++; x=(x<<1)|((b->bytes[t/8]>>(7-(t&7)))&1); }
++    return x;
++}
++static u32 eg(av_bits *b) {
++    u32 k=0;
++    while (!take(b,1)) if (++k>24 || b->pos>b->end) { b->pos=b->end+1; return 0; }
++    return (1u<<k)-1+take(b,k);
++}
++static void emit_bits(av_bits *b,u32 value,u32 count) {
++    if (b->pos+count>2048) { b->pos=2049; return; }
++    while(count) {
++        u32 t=b->pos++;
++        if (!(t&7)) b->bytes[t/8]=0;
++        b->bytes[t/8]|=((value>>--count)&1)<<(7-(t&7));
++    }
++}
++static void emit_eg(av_bits *b,u32 value) {
++    u32 n=1;
++    for(u32 x=value+1;x>1;x>>=1) n+=2;
++    emit_bits(b,value+1,n);
++}
++static int hrd_skip(av_bits *b) {
++    u32 n=eg(b);
++    if(n>31) return 0;
++    take(b,8);
++    for(u32 j=0;j<=n;j++) {eg(b);eg(b);take(b,1);}
++    take(b,20);
++    return b->pos<=b->end;
++}
++static int vui_complete(av_bits *b) {
++    if(take(b,1)) {
++        if(take(b,1)) {
++            u32 sar=take(b,8);
++            if(sar==255) {u32 w=take(b,16),h=take(b,16); if(!w || w!=h)return 0;}
++            else if(sar>1) return 0;
++        }
++        if(take(b,1)) take(b,1);
++        if(take(b,1)) {take(b,4);if(take(b,1))take(b,24);}
++        if(take(b,1)){eg(b);eg(b);}
++        if(take(b,1)){take(b,32);take(b,32);take(b,1);}
++        u32 nal=take(b,1);
++        if(nal && !hrd_skip(b))return 0;
++        u32 vcl=take(b,1);
++        if(vcl && !hrd_skip(b))return 0;
++        if(nal||vcl)take(b,1);
++        take(b,1);
++        if(take(b,1)){take(b,1);for(u32 j=0;j<6;j++)eg(b);}
++    }
++    return take(b,1)==1 && b->pos==b->end;
++}
++static int avc_parse(av_bits *b,const scope_unit *s,unsigned fmt,u32 *prefix,u32 *suffix) {
++    if(!s || !s->nal || s->length<6 || s->length>224 || s->nal[0]!=0x67) return -1;
++    u32 len=0,z=0;
++    for(u32 j=1;j<s->length;j++) {
++        u8 x=s->nal[j];
++        if(z==2) {
++            if(x<3)return -1;
++            if(x==3){if(j+1>=s->length||s->nal[j+1]>3)return -1;z=0;continue;}
++        }
++        b->bytes[len++]=x; z=x?0:z+1;
++    }
++    if(len<5 || !b->bytes[len-1])return -1;
++    b->end=len*8;b->pos=0;
++    for(u32 last=b->bytes[len-1];!(last&1);last>>=1)--b->end;
++    u32 profile=take(b,8);take(b,16);
++    if(eg(b)>31)return -1;
++    if(profile==100) {
++        if(eg(b)!=1 || eg(b) || eg(b) || take(b,1))return -1;
++        if(take(b,1)) {
++            for(u32 i=0;i<8;i++)if(take(b,1)) {
++                int next=8,last=8;
++                for(u32 k=0;k<(i<6?16:64);k++) {
++                    if(next){u32 code=eg(b);if(code>256)return -1;
++                        int d=(code&1)?(int)(code+1)/2:-(int)(code/2);
++                        next=(last+d+256)&255;}
++                    if(next)last=next;
++                }
++            }
++        }
++    } else if(profile!=66 && profile!=77) return -1;
++    if(eg(b)>12)return -1;
++    u32 poc=eg(b);
++    if(poc==0){if(eg(b)>12)return -1;}
++    else if(poc==1){take(b,1);eg(b);eg(b);u32 n=eg(b);if(n>255)return -1;
++        for(u32 j=0;j<n;j++)eg(b);}
++    else if(poc!=2)return -1;
++    if(eg(b)>16)return -1;
++    take(b,1);
++    u32 coded=(heights[fmt]+15u)&~15u;
++    if(eg(b)!=widths[fmt]/16u-1 || eg(b)!=coded/16-1 || !take(b,1))return -1;
++    take(b,1);*prefix=b->pos;
++    u32 l=0,r=0,t=0,d=0;
++    if(take(b,1)){l=2*eg(b);r=2*eg(b);t=2*eg(b);d=2*eg(b);}
++    *suffix=b->pos;
++    if(!vui_complete(b))return -1;
++    for(unsigned k=0;k<FRAME_COUNT;k++){
++        window_t v=framing(fmt,k);
++        if(l==v.left && t==v.top && r+l+v.w==widths[fmt] && d+t+v.h==coded)return (int)k;
++    }
++    return -1;
++}
++static unsigned convert(frame_work *w,const scope_unit *s,unsigned fmt,unsigned want,int *observed) {
++    if(fmt>=3 || want>=FRAME_COUNT)return 0;
++    u32 before=0,after=0;
++    av_bits *in=&w->in,*out=&w->out;
++    int orig=avc_parse(in,s,fmt,&before,&after);
++    if(orig<0 || (!!orig)==(!!want))return 0;
++    *observed=orig;
++    window_t v=framing(fmt,want);
++    out->pos=0;
++    for(in->pos=0;in->pos<before;)emit_bits(out,take(in,1),1);
++    emit_bits(out,1,1);
++    emit_eg(out,v.left/2);emit_eg(out,(widths[fmt]-v.left-v.w)/2);
++    emit_eg(out,v.top/2);emit_eg(out,(((heights[fmt]+15u)&~15u)-v.top-v.h)/2);
++    for(in->pos=after;in->pos<in->end;)emit_bits(out,take(in,1),1);
++    if(out->pos>2048)return 0;
++    w->result[0]=s->nal[0]; u32 n=1,z=0;
++    for(u32 i=0;i<(out->pos+7)/8;i++){
++        u8 x=out->bytes[i];
++        if(z==2 && x<=3){if(n>=256)return 0;w->result[n++]=3;z=0;}
++        if(n>=256)return 0;
++        w->result[n++]=x;z=x?0:z+1;
++    }
++    return n;
++}
++static volatile int scope_armed, scope_result;
++static volatile unsigned last_fmt, video_playing;
++static int valid_sets(const scope_pps *p) {
++    if(!p || !p->count || p->count>8)return 0;
++    const scope_unit *units=(const scope_unit *)((const u8 *)p+4);
++    u32 sum=0;
++    for(u32 j=0;j<p->count;j++){
++        if(!units[j].nal || !units[j].length || units[j].length>1536 || (units[j].nal[0]&31)!=8)return 0;
++        sum+=units[j].length;
++    }
++    return sum<=1536;
++}
++static int track_format(const u8 *track) {
++    if(!track || *(const u32 *)(track+0x220)!=0x14 || *(const u32 *)(track+0x238)
++        || *(const u32 *)(track+0x228) || *(const u32 *)(track+0x214)==1)return -1;
++    u32 w=*(const u16 *)(track+0x274),h=*(const u16 *)(track+0x276);
++    int fmt=resolution(w,h);
++    return fmt>=0 && fmt==resolution(*(const u32 *)(track+0x64),*(const u32 *)(track+0x68))?fmt:-1;
++}
++static __attribute__((noinline)) int scope_pack(u8 *track,const scope_unit *s,
++    const scope_pps *p,void *extra,u32 *bytes,u8 **end) {
++    pack_avc_fn pack=(pack_avc_fn)0x05B18644u;
++    unsigned ratio=scope_armed;
++    int fmt=track_format(track),prev=-1;
++    frame_work *w=&fw_area.rec;
++    if(!ratio || !bytes || !end || fmt<0 || cfg.open_gate || g100d_is_4kphoto() ||
++       !g100d_rec_fmt_is_mp4() || !valid_sets(p) || __atomic_exchange_n(&w->busy,1,__ATOMIC_ACQUIRE)){
++        scope_result=2;
++        return pack(track,s,p,extra,bytes,end);
++    }
++    scope_unit next={w->result,convert(w,s,fmt,ratio,&prev)};
++    int rc=pack(track,next.length?&next:s,p,extra,bytes,end);
++    if(!rc && next.length)last_fmt=fmt;
++    scope_result=rc?3:next.length?1:2;
++    __atomic_store_n(&w->busy,0,__ATOMIC_RELEASE);
++    return rc;
++}
++int scope239_on(void){return scope_armed;}
++const char *scope239_state(void) {
++    unsigned k=scope_armed;
++    if(!k || k>=FRAME_COUNT)return "16:9";
++    if(scope_result==1)return frame_name[k];
++    return scope_result==2?"Stock":scope_result==3?"Mux error":"Ready";
++}
++
++/* Keep playback SPS memory immutable until power off. The reader's own
++ * copy and the file are never modified. One slot per source profile. */
++static const u8 *restore_header(const scope_unit *s,int fmt,int *ratio,u32 *n) {
++    frame_work *w=&fw_area.pb;
++    if(fmt<0 || __atomic_exchange_n(&w->busy,1,__ATOMIC_ACQUIRE))return 0;
++    *n=convert(w,s,fmt,0,ratio);
++    const u8 *ret=0;
++    if(*n)for(int i=0;i<PB_SLOTS;i++) {
++        pb_slot *slot=fw_area.slots+i;
++        if(!slot->len) {
++            for(u32 j=0;j<*n;j++)slot->bytes[j]=w->result[j];
++            slot->len=*n;
++            dcache_clean(slot->bytes,256);
++        }
++        if(slot->len==*n) {
++            u32 j=0;while(j<*n && slot->bytes[j]==w->result[j])++j;
++            if(j==*n){ret=slot->bytes;break;}
++        }
++    }
++    __atomic_store_n(&w->busy,0,__ATOMIC_RELEASE);
++    return ret;
++}
+--- /dev/null
++++ b/developer/s9_bridge/menu239.inc
+@@ -0,0 +1,53 @@
++/* Session-only. Deliberately absent from NOVA.CFG and NOVA.NEW. */
++extern int scope239_set(int enable);
++extern int scope239_on(void);
++extern const char *scope239_state(void);
++static int scope_edit;
++static const char *const ASPECTS[]={"16:9","2.39:1","2:1","1.85:1","2.35:1","2.40:1","4:3","1:1","4:5","9:16"};
++
++static const char *scope_info(item *it) { (void)it; return scope239_state(); }
++static void scope_changed(item *it)
++{
++    (void)it;
++    const char *message;
++    if (p_recording()) message = tr("Stop recording first");
++    else if (scope_edit && (og_applied || cfg.open_gate)) message = "Turn Open Gate off first";
++    else if (scope_edit && (g100d_is_4kphoto() || !g100d_rec_fmt_is_mp4()))
++        message = "Use MP4 video, not 4K Photo";
++    else if (!scope239_set(scope_edit)) message = "Aspect unavailable";
++    else message = ASPECTS[scope_edit];
++    scope_edit = scope239_on();
++    menu_toast(message, 1800);
++}
++
++extern int pb239_set(int mode);
++extern int pb239_mode(void);
++extern const char *pb239_status(int page);
++static int pb_edit, pb_page;
++#ifdef S239_E4
++static const char *const PB_MODES[] = {"OFF", "Trace", "Restore", "Auto"};
++void pb239_auto_boot(void) {
++    if (!p_recording() && !pb239_mode() && pb239_set(3)) pb_edit=3;
++}
++#else
++static const char *const PB_MODES[] = {"OFF", "Trace", "Restore"};
++#endif
++static void pb_changed(item *it) {
++    (void)it;
++    if (!pb239_set(pb_edit)) {
++        pb_edit=pb239_mode();
++        menu_toast(p_recording()?tr("Stop recording first"):"PB unavailable",1800);
++        return;
++    }
++    pb_page=0;
++    menu_toast(pb_edit==3?"Auto playback":pb_edit==2?"PB restore":pb_edit?"PB trace":"PB off",1300);
++}
++static const char *pb_info(item *it) { (void)it; return pb239_status(pb_page); }
++static void pb_next(item *it) {
++    (void)it;
++#ifdef S239_E5
++    pb_page=(pb_page+1)%(pb_edit==3?16:4);
++#else
++    pb_page=(pb_page+1)%(pb_edit==3?10:4);
++#endif
++}
+--- /dev/null
++++ b/developer/s9_bridge/play.inc
+@@ -0,0 +1,16 @@
++    int fmt=resolution(*(const u16 *)(track+0x274),*(const u16 *)(track+0x276));
++    int ratio=0;u32 n=0;
++    const u8 *stock=0;
++    if(fmt>=0 && valid_sets(sets) && *(const u32 *)(reader+0x1ae0)==0x14 &&
++       out->nal==*(const u8 *const *)(track+0x6f8) && !p_recording()) {
++        stock=restore_header(out,fmt,&ratio,&n);
++    }
++    if(!stock){pb_diag.ignored++;bars_file(0);return rc;}
++    pb_diag.matched++;
++    if(mode>=2 && !p_recording()) {
++        out->nal=stock;out->length=n;
++        pb_diag.replaced++;
++        bars_file(full_frame(fmt,ratio));
++    }
++    return rc;
++}
+--- /dev/null
++++ b/developer/s9_bridge/scope239.inc
+@@ -0,0 +1,225 @@
++/* DC-G100D V1.5, UI2 0.914. Included after the platform implementation.
++ * Only one observed UHD profile is accepted. No file I/O, allocation,
++ * bitstream parsing or encoding on the recording task. */
++#define S239_SITE 0x059B5F08u
++#define S239_ORIG 0xEB0589CDu
++
++typedef struct { const u8 *nal; u32 length; } scope_unit;
++typedef struct { u8 count, reserved[3]; scope_unit p[8]; } scope_pps;
++typedef int (*pack_avc_fn)(u8 *, const scope_unit *, const scope_pps *, void *, u32 *, u8 **);
++
++#include "framing.inc"
++int scope239_set(int enable)
++{
++#ifdef S239_E70
++    extern int e7_pending(void);
++    if (enable && e7_pending()) return 0;
++#endif
++    if (p_recording() || (unsigned)enable>=FRAME_COUNT) return 0;
++    if (enable && (cfg.open_gate || g100d_is_4kphoto() || !g100d_rec_fmt_is_mp4())) return 0;
++    if (!enable && !scope_armed) return 1;
++    /* This caller is ARM, unlike the Thumb callers in the rest of UI2. */
++    u32 target = (u32)&scope_pack;
++    i32 d = (i32)((target & ~1u) - (S239_SITE + 8u));
++    if (!(target & 1u) || d < -33554432 || d >= 33554432) return 0;
++    u32 blx = 0xFA000000u | (((u32)d & 2u) << 23) | (((u32)d >> 2) & 0xFFFFFFu);
++    volatile u32 *site = (volatile u32 *)S239_SITE;
++    if (*site != S239_ORIG && *site != blx) return 0;
++    if (enable && (*(volatile u32 *)0x05B18644u != 0xE92D4010u ||
++                   *(volatile u32 *)0x05B1867Cu != 0xEBFFFF33u ||
++                   *(volatile u32 *)0x05B18350u != 0xE92D4FF0u ||
++                   *(volatile u32 *)0x05B18408u != 0xE1D520B4u ||
++                   *(volatile u32 *)0x059B6FE0u != 0xEB0585A8u ||
++                   *(volatile u32 *)0x059B935Cu != 0xEB057E7Cu)) return 0;
++    u32 word = enable ? blx : S239_ORIG;
++    if (*site != word) {
++        u16 halves[2] = {(u16)word, (u16)(word >> 16)};
++        if (p_recording()) return 0;
++        patch_code4(S239_SITE, halves);
++        if (*site != word) return 0;
++    }
++    scope_result = 0;
++    scope_armed = enable;
++    return 1;
++}
++
++/* E3: only the output of the V1.5 GetPlayFileInfo AVC descriptor copy can
++ * change. No writes to the demux cache, PANA data, recording path or file.
++ * Trace (1) and Restore (2) have the same two passive initialization probes. */
++typedef struct {
++    volatile u32 mode, reads, matched, replaced, ignored, last_len, get_rc;
++    volatile u32 a_count, a_width, a_height, a_codec, a_arg[6], a_ret, a_failed;
++    volatile u32 b_count, b_width, b_height, b_format, b_rate, b_ret, b_failed;
++} pb_observations;
++static pb_observations pb_diag;
++#ifdef S239_E4
++#include "bars239.inc"
++#define PB_MODE_MAX 3
++#else
++#define PB_MODE_MAX 2
++#endif
++static int pb_exact(const u8 *a, const u8 *b, u32 n) {
++    for (u32 i=0; i<n; ++i) if (a[i]!=b[i]) return 0;
++    return 1;
++}
++typedef int (*pb_get_fn)(const u8 *, scope_unit *, scope_pps *, void *);
++static __attribute__((noinline)) int pb_get(const u8 *reader, scope_unit *out,
++                                             scope_pps *sets, void *other)
++{
++    int rc = ((pb_get_fn)0x059B2070u)(reader, out, sets, other);
++    u32 mode = pb_diag.mode;
++    if (!mode) return rc;
++    pb_diag.reads++;
++    pb_diag.get_rc = (u32)rc;
++#ifdef S239_E4
++    if (rc || !reader || !out || !sets || !out->nal) bars_clear();
++#endif
++    if (rc || !reader || !out || !sets || !out->nal) return rc;
++    pb_diag.last_len = out->length;
++    const u8 *track = reader + 0xe8;
++#include "play.inc"
++/* The first init call returns an object or NULL, the second a status code.
++ * No firmware pointers are retained for later dereference. */
++typedef u32 (*pb_a_fn)(u32, const u32 *, u32, u32, u32, u32, u32, u32);
++static __attribute__((noinline)) u32 pb_a(u32 self, const u32 *video, u32 p2, u32 p3,
++                                          u32 p4, u32 p5, u32 p6, u32 p7)
++{
++    if (pb_diag.mode && video) {
++        pb_diag.a_count++;
++        pb_diag.a_width=video[1]; pb_diag.a_height=video[2]; pb_diag.a_codec=video[0x90/4];
++        pb_diag.a_arg[0]=p2; pb_diag.a_arg[1]=p3; pb_diag.a_arg[2]=p4;
++        pb_diag.a_arg[3]=p5; pb_diag.a_arg[4]=p6; pb_diag.a_arg[5]=p7;
++    }
++    u32 ret = ((pb_a_fn)0x05940E68u)(self, video, p2, p3, p4, p5, p6, p7);
++#ifdef S239_E4
++    bars_video(self,video,ret);
++#endif
++    if (pb_diag.mode) { pb_diag.a_ret=ret; if (!ret) pb_diag.a_failed=1; }
++    return ret;
++}
++typedef u32 (*pb_b_fn)(u32, const u32 *);
++static __attribute__((noinline)) u32 pb_b(u32 self, const u32 *info)
++{
++    if (pb_diag.mode && info) {
++        pb_diag.b_count++;
++        pb_diag.b_width=info[6]; pb_diag.b_height=info[7];
++        pb_diag.b_format=info[1]; pb_diag.b_rate=info[15];
++    }
++    u32 ret = ((pb_b_fn)0x05940B70u)(self, info);
++#ifdef S239_E4
++    bars_stream(self,info,ret);
++#endif
++    if (pb_diag.mode) { pb_diag.b_ret=ret; if (ret) pb_diag.b_failed=ret; }
++    return ret;
++}
++static const struct { u32 site, original, func; } pb_calls[] = {
++    {0x05991F48u, 0xEB008048u, (u32)&pb_get},
++    {0x05923A84u, 0xEB0074F7u, (u32)&pb_a},
++    {0x05923B08u, 0xEB007418u, (u32)&pb_b},
++#ifdef S239_E4
++    {0x05923C3Cu, 0xEB00F865u, (u32)&bars_start},
++    {0x05921DECu, 0xEB0100D4u, (u32)&bars_stop},
++#endif
++};
++#define PB_COUNT ((int)(sizeof(pb_calls)/sizeof(pb_calls[0])))
++static void pb_change_word(u32 addr, u32 word) {
++    u16 halves[2]={(u16)word,(u16)(word>>16)};
++    patch_code4(addr,halves);
++}
++int pb239_mode(void) { return (int)pb_diag.mode; }
++int pb239_set(int mode)
++{
++    if (mode<0 || mode>PB_MODE_MAX || p_recording()) return 0;
++    if (!mode && !pb_diag.mode) return 1;
++    u32 before[PB_COUNT], want[PB_COUNT];
++#ifdef S239_E4
++    if (mode==3 && (*(volatile u32 *)0x05961DD8u!=0xE92D4010u ||
++                    *(volatile u32 *)0x05962144u!=0xE92D4010u)) return 0;
++#endif
++    if (mode && (*(volatile u32 *)0x059B2070u!=0xE92D47F0u ||
++                 *(volatile u32 *)0x059B212Cu!=0xEB008D07u ||
++                 *(volatile u32 *)0x05940E68u!=0xE92D47F0u ||
++                 *(volatile u32 *)0x05940B70u!=0xE92D47F0u ||
++                 *(volatile u32 *)0x05991F44u!=0xE2843E17u)) return 0;
++    for (int i=0;i<PB_COUNT;i++) {
++        u32 a=pb_calls[i].site, target=pb_calls[i].func;
++        i32 d=(i32)((target&~1u)-(a+8u));
++        if (!(target&1u) || d < -33554432 || d >= 33554432) return 0;
++        u32 call=0xFA000000u | (((u32)d&2u)<<23) | (((u32)d>>2)&0xFFFFFFu);
++        before[i]=*(volatile u32 *)a;
++        if (before[i]!=pb_calls[i].original && before[i]!=call) return 0;
++        want[i]=(mode && (i<3 || mode==3)) ? call : pb_calls[i].original;
++    }
++    if (p_recording()) return 0;
++    u32 previous=pb_diag.mode;
++    pb_diag.mode=0;
++    for (int i=0;i<PB_COUNT;i++) {
++        if (before[i]==want[i]) continue;
++        u32 a=pb_calls[i].site;
++        if (*(volatile u32 *)a==before[i]) pb_change_word(a,want[i]);
++        if (*(volatile u32 *)a!=want[i]) {
++            for (int j=i-1;j>=0;j--)
++                if (*(volatile u32 *)pb_calls[j].site==want[j] && before[j]!=want[j])
++                    pb_change_word(pb_calls[j].site,before[j]);
++            pb_diag.mode=previous;
++            return 0;
++        }
++    }
++    pb_diag.reads=pb_diag.matched=pb_diag.replaced=pb_diag.ignored=0;
++    pb_diag.last_len=pb_diag.get_rc=0;
++    pb_diag.a_count=pb_diag.a_failed=pb_diag.a_ret=0;
++    pb_diag.b_count=pb_diag.b_failed=pb_diag.b_ret=0;
++#ifdef S239_E4
++    video_playing=0; bars_mode_reset();
++#endif
++    pb_diag.mode=(u32)mode;
++    return 1;
++}
++static char pb_line[16];
++const char *pb239_status(int page)
++{
++    if (!pb_diag.mode) return "OFF";
++    if (!page) {
++        pb_line[0]=pb_diag.replaced?'R':pb_diag.matched?'T':pb_diag.get_rc?'E':
++                   pb_diag.ignored?'N':'-';
++        pb_line[1]='/';
++        pb_line[2]=pb_diag.a_failed?'X':pb_diag.a_count?'+':'-';
++        pb_line[3]='/';
++        pb_line[4]=pb_diag.b_failed?'X':pb_diag.b_count?'0':'-';
++        pb_line[5]=0;
++#ifdef S239_E4
++        if (pb_diag.mode==3) {
++            pb_line[5]='/';
++            pb_line[6]=bars.painted?'M':bars.starts?'S':bars.pairs?'P':'-';
++#ifdef S239_E5
++            if (!bars.painted && bars.sync_fail) pb_line[6]='W';
++#endif
++            pb_line[7]=0;
++        }
++#endif
++    } else {
++#ifdef S239_E5
++        if (pb_diag.mode==3 && page>6) page-=6;
++        else if (pb_diag.mode==3) page+=9;
++#endif
++        u32 v=page==1?pb_diag.b_failed:page==2?pb_diag.a_count:pb_diag.b_count;
++        pb_line[0]=page==1?'E':page==2?'A':'B';
++#ifdef S239_E4
++        if (page>=4 && page<=9) {
++            const u32 stats[]={bars.matched,bars.pairs,bars.starts,bars.painted,bars.stops,bars.dropped};
++            v=stats[page-4];
++            pb_line[0]="RPSMDX"[page-4];
++        }
++#ifdef S239_E5
++        if (page>=10 && page<=15) {
++            const u32 stats[]={bars.synced,bars.sync_fail,bars.refilled,bars.retained,bars.missed,bars.zero_alpha};
++            v=stats[page-10];
++            pb_line[0]="FWCKIU"[page-10];
++        }
++#endif
++#endif
++        for (int i=0;i<8;i++) pb_line[1+i]="0123456789ABCDEF"[(v>>(28-i*4))&15];
++        pb_line[9]=0;
++    }
++    return pb_line;
++}
+--- /dev/null
++++ b/developer/s9_bridge/scope_profile.h
+@@ -0,0 +1,4 @@
++#define S239_E2 1
++static const u8 scope_source[] __attribute__((aligned(4))) = {0x67,0x64,0x00,0x33,0xac,0xec,0x03,0xc0,0x04,0x3f,0xfc,0x05,0xa8,0x08,0x08,0x0a,0x00,0x00,0x07,0xd2,0x00,0x01,0xd4,0xc1,0xd1,0x80,0x00,0x32,0x5a,0xa0,0x00,0x16,0xa8,0xd4,0x3f,0xfc,0x68,0xc0,0x00,0x19,0x2d,0x50,0x00,0x0b,0x54,0x6a,0x1f,0xfe,0x14};
++static const u8 scope_visible[] __attribute__((aligned(4))) = {0x67,0x64,0x00,0x33,0xac,0xec,0x03,0xc0,0x04,0x3f,0xc0,0x45,0x80,0x8b,0xc0,0x5a,0x80,0x80,0x80,0xa0,0x00,0x00,0x7d,0x20,0x00,0x1d,0x4c,0x1d,0x18,0x00,0x03,0x25,0xaa,0x00,0x01,0x6a,0x8d,0x43,0xff,0xc6,0x8c,0x00,0x01,0x92,0xd5,0x00,0x00,0xb5,0x46,0xa1,0xff,0xe1,0x40};
++static const u8 pb_original[256] __attribute__((aligned(64))) = {0x67,0x64,0x00,0x33,0xac,0xec,0x03,0xc0,0x04,0x3f,0xfc,0x05,0xa8,0x08,0x08,0x0a,0x00,0x00,0x07,0xd2,0x00,0x01,0xd4,0xc1,0xd1,0x80,0x00,0x32,0x5a,0xa0,0x00,0x16,0xa8,0xd4,0x3f,0xfc,0x68,0xc0,0x00,0x19,0x2d,0x50,0x00,0x0b,0x54,0x6a,0x1f,0xfe,0x14};
+--- /dev/null
++++ b/developer/s9_bridge/screen.inc
+@@ -0,0 +1,45 @@
++/* Valid in display coordinates. Y is measured from the 16:9 video viewport. */
++typedef struct { u32 x0,x1,y0,y1,top,bottom; } screen_rect;
++static screen_rect window_on_screen(u32 key,u32 w,u32 h) {
++    unsigned fmt=key>>8, choice=key&255;
++    if(fmt>2 || choice>=FRAME_COUNT){fmt=0;choice=0;}
++    window_t win=framing(fmt,choice);
++    u32 vw=widths[fmt],vh=heights[fmt];
++    u32 y=h==640?50:h==768?96:48, dh=h-2*y;
++    screen_rect r;
++    r.top=y; r.bottom=h-y;
++    r.x0=(win.left*w+vw/2)/vw;
++    r.x1=((win.left+win.w)*w+vw/2)/vw;
++    r.y0=y+(win.top*dh+vh/2)/vh;
++    r.y1=h-r.y0;
++    return r;
++}
++static int live_aspect(void) {
++    return scope_armed && !video_playing && !cfg.open_gate && !g100d_is_4kphoto();
++}
++static void live_guide(u32 *fb,u32 width,u32 height) {
++    unsigned fmt=last_fmt,choice=scope_armed;
++    if(!choice || choice>=FRAME_COUNT || fmt>2)return;
++    screen_rect r=window_on_screen(full_frame(fmt,choice),width,height);
++    u32 color=feat_guide_colour(), dim=(u32)(cfg.guide_dim>0 && cfg.guide_dim<=5?cfg.guide_dim*51:0)<<24;
++    for(u32 y=r.top;y<r.bottom;y++) {
++        u32 *row=fb+y*G100D_OSD_STRIDE;
++        if(r.x0) {
++            if(dim){hud_span(row,r.x0,dim,1,0);hud_span(row+r.x1,width-r.x1,dim,1,0);}
++            hud_span(row+r.x0,2,color,1,0);hud_span(row+r.x1-2,2,color,1,0);
++        } else if(y<r.y0 || y>=r.y1) {
++            if(dim)hud_span(row,width,dim,1,0);
++        } else if(y<r.y0+2 || y>=r.y1-2)hud_span(row,width,color,1,0);
++    }
++}
++static volatile u32 mask_recipe;
++static void bars_file(int key)
++{
++    if(!key || pb_diag.mode!=3){bars_clear();return;}
++    bars.matched++;
++    bars.stamp=g_ticks_ms;
++    bars.pending=(u32)key;
++}
++static int fits_pending(u32 w,u32 h) {
++    return resolution(w,h)>=0 && (!bars.pending || (unsigned)resolution(w,h)==(bars.pending>>8));
++}
+--- a/developer/s9_bridge/sim/browse_cache.inc
++++ b/developer/s9_bridge/sim/browse_cache.inc
+@@ -64,8 +64,9 @@
+         !browse_path(c, path) || p_fopen(path)) return 0;
+     int ok = p_fsize() == sizeof(*f) && p_fread(f, sizeof(*f)) == sizeof(*f);
+     p_fclose();
+-    if (!ok || f->magic != BROWSE_MAGIC || f->source != browse_source[c] ||
++    if (!ok || f->magic != BROWSE_MAGIC + cards[c].fit || f->source != browse_source[c] ||
+         f->check != browse_check(f)) return 0;
++    if (cards[c].fit && ((f->chart.key ^ chart_key(first_cube + c)) & 128u)) return 0;
+     card_details *d = &f->chart.detail;
+     d->author[sizeof d->author - 1] = 0;
+     d->desc[sizeof d->desc - 1] = 0;
+@@ -105,7 +106,7 @@
+             int vb = feat_lut_base(idx);
+             u8 *raw = (u8 *)(f + 1);
+             up6(raw, f->raw);
+-            if (vb) { resample_lift(raw, tab); raw = tab; }
++            if (vb && !cards[c].fit) { resample_lift(raw, tab); raw = tab; }
+             lut_blend(raw, tab, g100d_lut_opacity(idx), vb);
+             return 2;
+         }
+@@ -149,7 +150,7 @@
+         }
+         if (!cfg_write_safe_now(0)) return;
+         p_memset(f, 0, sizeof(*f));
+-        f->magic = BROWSE_MAGIC;
++        f->magic = BROWSE_MAGIC + cards[c].fit;
+         f->source = browse_source[c];
+         p_memcpy(&f->chart, &hot[h], sizeof f->chart);
+         p_memcpy(f->raw, cube_cache[slot], sizeof f->raw);
+--- a/developer/s9_bridge/sim/card_lut.h
++++ b/developer/s9_bridge/sim/card_lut.h
+@@ -9,6 +9,7 @@
+     char author[32], version[16], desc[96];
+ } card_details;
+ 
++int n9_active(int idx);
+ int g100d_card_lut_count(void);
+ int g100d_card_order(short *indices);
+ int g100d_same_group(int a, int b);
+--- a/developer/s9_bridge/sim/card_lut.inc
++++ b/developer/s9_bridge/sim/card_lut.inc
+@@ -4,7 +4,7 @@
+ typedef struct {
+     u16 order;
+     char name[32], group[24], id[CARD_ID_LEN];
+-    u8 base, opacity, user_base, user_opacity, duplicate;
++    u8 base, opacity, user_base, user_opacity, duplicate:1, fit:1, verified:2;
+ } card_meta;
+ static card_meta cards[CARD_CUBES];
+ #ifdef NOVA_BROWSE_CACHE
+@@ -109,7 +109,7 @@
+     char path[24], discard[96];
+     unsigned seen = 0;
+     m->name[0] = m->group[0] = m->id[0] = 0;
+-    m->duplicate = 0;
++    m->duplicate = m->fit = m->verified = 0;
+     m->order = 65535;
+     m->base = BASE_AUTO;
+     m->opacity = OPACITY_AUTO;
+@@ -159,6 +159,10 @@
+         while (tail > v && blank(tail[-1])) *--tail = 0;
+         if (tail - v >= 2 && v[0] == '"' && tail[-1] == '"') { ++v; tail[-1] = 0; }
+         if (!comment && name_eq(line, "LUT_1D_SIZE")) return 0;
++        if (comment && name_eq(line, "NOVA_FIT")) {
++            m->fit = name_eq(v, "N9A1");
++            continue;
++        }
+         int tag = 0;
+         while (tag < 10 && !name_eq(line, fields[tag])) ++tag;
+         if (tag == 10 || comment == (tag == 4)) continue;
+--- a/developer/s9_bridge/sim/feat_g100d.c
++++ b/developer/s9_bridge/sim/feat_g100d.c
+@@ -716,11 +716,12 @@
+     }
+     use_clock = 0;
+ }
+-static int cache_find(int c)
++static int cache_key_find(int c)
+ {
+     for (int i = 0; i < CUBE_CACHE; ++i) if (cached_cube[i] == c) return i;
+     return -1;
+ }
++#include "nova_fit.inc"
+ const card_details *g100d_lut_details(int idx)
+ {
+ #ifdef NOVA_BROWSE_CACHE
+@@ -745,9 +746,10 @@
+     }
+ }
+ 
+-static int cube_cached_table(int c, u8 *dst)
+-{
+-    int slot = cache_find(c);
++static int cube_cached_table(int c, u8 *dst, int lift)
++{
++    int key = c + lift * MAXCUBE;
++    int slot = cache_key_find(key);
+     if (slot >= 0) {
+         last_use[slot] = ++use_clock;
+         up6(dst, cube_cache[slot]);
+@@ -763,7 +765,7 @@
+     /* In the V-Log preview dst itself is the start of p_scratch(). */
+     if (len < 2560u + CARD_HEADER) return 0;
+     u8 *table = (u8 *)work + len - 2560u;
+-    int rc = cube_convert(path, table, 0, work, len - 2560u, 0);
++    int rc = n9_convert(c, path, table, lift, work, len - 2560u);
+     cube_rc[c] = rc;
+     if (rc != CUBE_OK) return 0;
+     pk6(cube_cache[slot], table);
+@@ -771,7 +773,7 @@
+     p_memset(&preview_details[slot], 0, sizeof preview_details[slot]);
+     card_header(c, &unused, &preview_details[slot]);
+     p_memcpy(dst, table, CUBE_TABLE_BYTES);
+-    cached_cube[slot] = c;
++    cached_cube[slot] = key;
+     last_use[slot] = ++use_clock;
+     return 1;
+ }
+@@ -780,7 +782,7 @@
+ {
+     u8 *rec = pack_record; u8 hd[8]; int ok = 0;
+     if (idx < 0 || idx >= n_luts) return 0;
+-    if (is_cube(idx)) return cube_cached_table(idx - first_cube, dst);
++    if (is_cube(idx)) return cube_cached_table(idx - first_cube, dst, 0);
+     if (idx >= n_pack_luts && idx < first_gx3) { const u8 *t = vlog_lut[idx - n_pack_luts]; for (int i = 0; i < 2187; i++) dst[i] = t[i]; return 1; }
+     if (idx >= first_gx3) {                                              /* a single .GX3 file */
+         static char path[] = "a:\\LUT00.GX3"; int no = user_lut_no[idx - first_gx3]; path[6] = (char)('0' + no / 10); path[7] = (char)('0' + no % 10);
+@@ -933,17 +935,24 @@
+         /* A short/corrupt file must not partially overwrite the active LUT. */
+         if (wl < 2560u) return 0;
+         u8 *table = (u8 *)cube_work + wl - 2560u;
+-        int rc = cube_convert(path, table, CUBE_VLOG_LIFT, cube_work, wl - 2560u, 0);
++        int rc = n9_convert(idx - first_cube, path, table, 1, cube_work, wl - 2560u);
+         cube_rc[idx - first_cube] = rc;
+         if (rc == CUBE_OK) p_memcpy(dst, table, CUBE_TABLE_BYTES);
+         return rc == CUBE_OK;
+     }
+     if (!vb) return feat_lut_table(idx, dst);
++    if (is_cube(idx) && cards[idx - first_cube].fit)
++        return cube_cached_table(idx - first_cube, dst, 1);
+     u32 wl; u8 *raw = (u8 *)p_scratch(&wl);                              /* the band buffer: free between menu frames */
+     if (!feat_lut_table(idx, raw)) return 0;
+     resample_lift(raw, dst); return 1;
+ }
+ static int lut_loaded_base = -1;
++int n9_active(int idx)
++{
++    return idx == lut_loaded && is_cube(idx) && lut_loaded_base >= 0 &&
++           (cards[idx - first_cube].verified & (1u << lut_loaded_base));
++}
+ static int lut_load(int idx)
+ {
+     int vb = vlog_emu_for(feat_lut_base(idx));
+@@ -1245,13 +1254,13 @@
+ }
+ /* frame guides: aspect ratio as w:h (index cfg.guides) */
+ static const u32 GUIDE_COL[] = { RGB(255,255,255), RGB(255,196,0), RGB(255,60,60), RGB(60,220,120), RGB(60,200,255) };
+-static const struct { int w, h; } GUIDE[] = { {0,0}, {2390,1000}, {2000,1000}, {1850,1000}, {16,9}, {4,3}, {1,1}, {4,5}, {9,16} };
++static const struct { int w, h; } GUIDE[] = { {0,0}, {2390,1000}, {2000,1000}, {1850,1000}, {16,9}, {4,3}, {1,1}, {4,5}, {9,16}, {235,100}, {240,100} };
+ u32 feat_guide_colour(void) { return GUIDE_COL[cfg.guide_color < 0 || cfg.guide_color > 4 ? 0 : cfg.guide_color]; }
+ /* guide lines inside the picture rect (x0,y0)-(x1,y1): returns 1 = two horizontal lines at *a, *b (letterbox),
+  * 2 = two vertical lines at x *a, *b (pillarbox), 0 = none */
+ int feat_guide_lines(int x0, int y0, int x1, int y1, int *a, int *b)
+ {
+-    if (cfg.guides <= 0 || cfg.guides > 8) return 0;
++    if (cfg.guides <= 0 || cfg.guides > 10) return 0;
+     int gw = GUIDE[cfg.guides].w, gh = GUIDE[cfg.guides].h, lw = x1 - x0, lh = y1 - y0, h = lw * gh / gw;
+     if (h < lh - 2) { int y = y0 + (lh - h) / 2; *a = y; *b = y + h - 2; return 1; }
+     int w = lh * gw / gh; if (w >= lw - 2) return 0;
+@@ -1273,7 +1282,7 @@
+  * Menu callbacks never write files. Only the background task commits changes. */
+ /* Accept old numeric IDs until lutfile/lutid/lutname has resolved the new index. */
+ #define CFG_LUT_LIMIT (326 + 2 + CARD_GX3 + CARD_CUBES)
+-#define CFG_ITEMS(X) X(look,0,400) X(look_strength,0,100) X(look_sat,-100,60) X(look_colour,0,1) X(rec_limit_off,0,1) X(guides,0,8) X(guide_color,0,4) X(guide_dim,0,5) \
++#define CFG_ITEMS(X) X(look,0,400) X(look_strength,0,100) X(look_sat,-100,60) X(look_colour,0,1) X(rec_limit_off,0,1) X(guides,0,10) X(guide_color,0,4) X(guide_dim,0,5) \
+     X(safe,0,2) X(theme,0,3) X(opacity,60,100) X(open_combo,0,5) \
+     X(t_contrast,-50,50) X(t_shadows,-50,50) X(t_highlights,-50,50) X(t_black,0,30) X(t_white,0,30) X(t_mid,-50,50) X(hud,0,1) X(splash,0,3) X(rec_frame2,0,1) \
+     X(cm_s0,-100,100) X(cm_s1,-100,100) X(cm_s2,-100,100) X(cm_s3,-100,100) X(cm_s4,-100,100) X(cm_s5,-100,100) X(cm_s6,-100,100) X(cm_s7,-100,100) \
+--- /dev/null
++++ b/developer/s9_bridge/sim/nova_fit.inc
+@@ -0,0 +1,56 @@
++/* N9A1: two pre-fitted hardware lattices in trailing CUBE comments.
++ * All I/O is on a cache miss in the NOVA task. No new per-frame work.
++ * The optional footer is disposable. Never use an NLP thumbnail for capture. */
++enum { N9_ROW = 248, N9_DATA = 18 * N9_ROW, N9_TAIL = N9_DATA + 13 };
++
++static int n9_read(u8 *buf, u8 *dst, int lift)
++{
++    int left = p_fsize();
++    if (left <= N9_TAIL || left > 32 * 1024 * 1024) return 0;
++    left -= N9_TAIL;
++    u32 hash = 0x811c9dc5u;
++    while (left) {
++        int n = left > 16384 ? 16384 : left;
++        if (p_fread(buf, n) != n) return 0;
++        for (int i = 0; i < n; ++i) hash = (hash ^ buf[i]) * 16777619u;
++        left -= n;
++    }
++    if (p_fread(buf, N9_TAIL) != N9_TAIL) return 0;
++    for (int i = 0; i < N9_DATA; ++i) hash = (hash ^ buf[i]) * 16777619u;
++    const u8 *end = buf + N9_DATA;
++    if (end[0]!='#' || end[1]!='N' || end[2]!='9' || end[3]!='!' || end[12]!='\n') return 0;
++    for (int i = 0; i < 8; ++i)
++        if (end[4+i] != "0123456789ABCDEF"[(hash >> (28-4*i)) & 15]) return 0;
++    for (int r = 0; r < 18; ++r) {
++        const u8 *p = buf + N9_ROW * r;
++        if (p[0]!='#' || p[1]!='N' || p[2]!='9' || p[3]!=':' || p[247]!='\n') return 0;
++        for (int j = 0; j < 243; ++j) {
++            unsigned value = p[4+j] - '0';
++            if (value > 63) return 0;
++            if ((r >= 9) == lift) *dst++ = (u8)value;
++        }
++    }
++    return 1;
++}
++
++/* dst is the staging area at the end of p_scratch, never the live LUT. */
++static int n9_convert(int c, const char *path, u8 *dst, int lift, void *work, u32 len)
++{
++    if (cards[c].fit && len >= 16384 && !p_fopen(path)) {
++        int ok = n9_read(work, dst, lift);
++        p_fclose();
++        if (ok) {
++            cards[c].verified |= 1u << lift;
++            return CUBE_OK;
++        }
++    }
++    cards[c].verified &= ~(1u << lift);
++    return cube_convert(path, dst, lift ? CUBE_VLOG_LIFT : 0, work, len, 0);
++}
++
++/* An optimized preview holds its actual base, not an approximate re-lift. */
++static int cache_find(int c)
++{
++    int lift = cards[c].fit && feat_lut_base(first_cube + c);
++    return cache_key_find(c + lift * MAXCUBE);
++}
+--- a/developer/s9_bridge/sim/pages_g100d.c
++++ b/developer/s9_bridge/sim/pages_g100d.c
+@@ -28,6 +28,7 @@
+ void pages_lang_names(void);
+ static void theme_changed(item *it);
+ static int og_applied;
++#include "menu239.inc"
+ /* menu.c changes a binding before its callback. Commit only accepted edits. */
+ static int edit_fhd, edit_4k, edit_scan, edit_hz, efc_applied, livend_applied;
+ static void sync_video_controls(void)
+@@ -56,6 +57,11 @@
+ }
+ void g100d_og_poll(void)
+ {
++    if (scope239_on() && !p_recording() &&
++        (g100d_is_4kphoto() || !g100d_rec_fmt_is_mp4()) && scope239_set(0)) {
++        scope_edit = 0;
++        feat_note("MP4 aspect off", 1600);
++    }
+     if (og_applied && !p_recording() && g100d_is_4kphoto()) {
+         if (g100d_set_opengate(0)) {
+             og_applied = 0;
+@@ -68,6 +74,10 @@
+ {
+     (void)it;
+     if (p_recording()) { menu_toast(tr("Stop recording first"), 1600); return; }
++    if (!pb239_set(0)) { menu_toast("PB reset failed", 1800); return; }
++    pb_edit = pb_page = 0;
++    if (!scope239_set(0)) { menu_toast("Aspect reset failed", 1800); return; }
++    scope_edit = 0;
+     if (og_applied && !g100d_set_opengate(0)) {
+         menu_toast(tr("Open Gate patch site mismatch"), 1800); return;
+     }
+@@ -439,6 +449,11 @@
+ {
+     (void)it;
+     if (p_recording()) { cfg.open_gate = og_applied; menu_toast(tr("Stop recording first"), 1600); return; }
++    if (cfg.open_gate && scope239_on()) {
++        cfg.open_gate = og_applied;
++        menu_toast("Turn MP4 aspect off first", 1800);
++        return;
++    }
+     if (cfg.open_gate && g100d_is_4kphoto()) {
+         cfg.open_gate = og_applied;
+         menu_toast(tr("Open gate off: 4K Photo selected (shares the sensor window)"), 2000);
+@@ -466,12 +481,16 @@
+ static item it_video[] = {
+  {"Remove 10m / 29:59 limit", IT_TOGGLE, FL_NEW, IC_TIMER, &cfg.rec_limit_off, 0,0, 0,0,0,0, g100d_rec_limit_changed, 0, "Removes 4K 10-min and FHD 29:59 recording limits in RAM (shows full SD card limit); reverts on battery pull", 0},
+  {"Open gate", IT_CHOICE, FL_EXP, IC_ASPECT_RATIO, &cfg.open_gate, OG_MODES, N(OG_MODES), 0,0,0,0, g100d_og_changed, 0, "4K 24p/25p/30p -> oversampled 4:3 Open Gate (3968x2976 -> 3328x2496 MP4 AAC); toggle playback once after switching", 0},
++ {"MP4 aspect", IT_CHOICE, FL_EXP, IC_ASPECT_RATIO, &scope_edit, ASPECTS,N(ASPECTS), 0,0,0,0, scope_changed, 0, "4K / FHD / HD. 16:9 restores stock. Session only.", 0},
++ {"MP4 status", IT_INFO, FL_LIVE, IC_VIDEOCAM, 0, 0,0, 0,0,0,0, 0, 0, "Latest MP4 header. Check the saved file before relying on it.", scope_info},
++ {"PB aspect", IT_CHOICE, FL_EXP, IC_ASPECT_RATIO, &pb_edit, PB_MODES, N(PB_MODES), 0,0,0,0, pb_changed, 0, "Auto masks each clip. Restore shows the full 16:9 image.", 0},
++ {"PB result", IT_ACTION, FL_LIVE, IC_VIDEOCAM, 0,0,0, 0,0,0,0, pb_next, 0, "Playback read, video init and stream init. SET cycles details.", pb_info},
+  {"Synchro Scan", IT_HEADER, 0, -1, 0,0,0,0,0,0,0,0,0,0,0},
+  {"Synchro Scan (0.1Hz)", IT_TOGGLE, FL_NEW, IC_SHUTTER_SPEED, &edit_scan, 0,0, 0,0,0,0, g100d_sscan_changed, 0, "Fine 0.1 Hz shutter frequency in video M/S mode to remove LED screen / light flicker", 0},
+  {"Frequency", IT_INT, FL_NEW, IC_TUNE, &edit_hz, 0,0, 2400,100000,10,0, g100d_sscan_hz_changed, 0, "0.1 Hz steps. Enable Synchro Scan to preview with DISP.", inf_g100d_sshz},
+ };
+ 
+-static const char *const GUIDES[] = {"Off", "2.39:1", "2:1", "1.85:1", "16:9", "4:3", "1:1", "4:5", "9:16"};
++static const char *const GUIDES[] = {"Off", "2.39:1", "2:1", "1.85:1", "16:9", "4:3", "1:1", "4:5", "9:16", "2.35:1", "2.40:1"};
+ static const char *const DIM[] = {"Off", "20%", "40%", "60%", "80%", "Black"};
+ static const char *const SAFE[] = {"Off", "90% (action)", "80% (title)"};
+ static item it_over[] = {
+--- a/developer/s9_bridge/sim/preview_version.h
++++ b/developer/s9_bridge/sim/preview_version.h
+@@ -9,7 +9,7 @@
+ #ifdef NOVA_FILM_ONLY
+ #undef NOVA_VERSION
+ #ifdef NOVA_UI_SD
+-#define NOVA_VERSION "V0.914 S9 F175C LB UI2"
++#define NOVA_VERSION "V0.914 S9 F175C LB UI2 Multi M1 N9"
+ #elif defined(NOVA_BROWSE_CACHE)
+ #define NOVA_VERSION "V0.914 S9 F175C LB"
+ #else
+--- a/developer/s9_bridge/sim/ui_port_sources.py
++++ b/developer/s9_bridge/sim/ui_port_sources.py
+@@ -271,6 +271,7 @@
+         ("lr_kind", "menu_rows.lut.kinds"), ("lr_val", "menu_rows.lut.values"),
+     ):
+         menu = re.sub(r"\b" + before + r"\b", after, menu)
++    menu = edit(menu, 'rx - 28, cy + 5, "ON", ui_gray(14), 24); } break; }', 'rx - 28, cy + 5, n9_active(k) ? "N9" : "ON", ui_gray(14), 24); } break; }')
+     (output / "menu_g100d_generated.inc").write_text(menu, encoding="utf8")
+ 
+     ui = (upstream / "ui.c").read_text(encoding="utf8")
+--- /dev/null
++++ b/developer/s9_bridge/stable239.inc
+@@ -0,0 +1,171 @@
++/* E5. Only the display task touches these ownership maps. For each
++ * 32-pixel block, two bits encode no ownership or one of two marker pairs.
++ * No variable-length span list and no erase-first pass on a steady frame. */
++static u32 owned[4][768][2] __attribute__((section(".cinema"),aligned(64)));
++
++static int display_ready(u32 surface)
++{
++    /* postboot1 V1.5: check both EGL exports, their first instructions and
++     * the current draw surface. No waits from the NOVA task or a timer. */
++    if (*(volatile u32 *)0x057DFB04u!=0x05516B07u ||
++        *(volatile u32 *)0x057DFB5Cu!=0x055180B7u ||
++        *(volatile u16 *)0x05516B06u!=0xB570u ||
++        *(volatile u16 *)0x05516B08u!=0xF243u ||
++        *(volatile u16 *)0x055180B6u!=0xE92Du ||
++        *(volatile u16 *)0x055180B8u!=0x41F0u) return 0;
++    typedef u32 (*draw_surface_fn)(u32);
++    typedef u32 (*wait_fn)(void);
++    if (((draw_surface_fn)0x055180B7u)(0x3059u)!=surface) return 0;
++    return ((wait_fn)0x05516B07u)()==1;
++}
++
++static inline u32 choose_pair(const u32 *px)
++{
++    /* Avoid treating a pre-existing native pixel as one of our markers.
++     * If both pairs collide, leave just this one block untouched. */
++    u32 id=1;
++    for (u32 i=0;i<32;i++) {
++        u32 v=px[i];
++        if (v==MASK_BLACK || v==0x000001FFu) { id=2; break; }
++    }
++    if (id==2) for (u32 i=0;i<32;i++)
++        if (px[i]==0xFDu || px[i]==0x010000FFu) return 0;
++    return id;
++}
++
++static __attribute__((noinline)) u32 update_mask(u32 *fb,u32 slot,u32 w,u32 h,int show)
++{
++    /* The CPU sees stock drawing after the EGL wait and before the swap.
++     * Preserve foreground pixels. Never sample, draw or clear the front. */
++    screen_rect r=window_on_screen(mask_recipe,w,h);
++    u32 changed=0,live=0,visible=0,other=0;
++    for (u32 y=0;y<768;y++) {
++        u32 *bits=owned[slot][y];
++        int paint=show && y>=r.top && y<r.bottom && (y<r.y0 || y>=r.y1 || r.x0);
++        if (!paint && !(bits[0]|bits[1])) continue;
++        if (y>=h) {live=1;continue;}
++        u32 *row=fb+y*1024u;
++        u32 dirty=0;
++        dcache_clean_inv(row,w*4);
++        for (u32 x=0;x<w;x+=32) {
++            u32 *map=bits+(x>>9);
++            u32 shift=(x>>4)&30u;
++            u32 id=(*map>>shift)&3u;
++            u32 *pixels=row+x;
++            int side=paint && y>=r.y0 && y<r.y1;
++            int fill=paint && (!side || x<r.x0 || x+32>r.x1);
++            if (!id && !fill) continue;
++            /* On portrait clips most of the surface is clear, or already
++             * covered. Avoid a branch and two bounds tests per pixel. */
++            if(fill && (!side || x+32<=r.x0 || x>=r.x1)) {
++                u32 any=0, same=0, marker=id==2?0xfdu:MASK_BLACK;
++                for(u32 j=0;j<32;j+=4) {
++                    u32 p=pixels[j],q=pixels[j+1],s=pixels[j+2],t=pixels[j+3];
++                    any|=p|q|s|t;
++                    same|=(p^marker)|(q^marker)|(s^marker)|(t^marker);
++                }
++                if(!any || (id && !same)) {
++                    if(!any) {
++                        for(u32 j=0;j<32;j+=4)
++                            pixels[j]=pixels[j+1]=pixels[j+2]=pixels[j+3]=marker;
++                        if(!id)*map|=1u<<shift;
++                        dirty=1;
++                    }
++                    visible=1;
++                    continue;
++                }
++            }
++            if (!id) {
++                if (!paint) continue;
++                id=choose_pair(pixels);
++                if (!id) { bars.dropped++; continue; }
++            }
++            const u32 black=id==1?MASK_BLACK:0xFDu;
++            const u32 white=id==1?0x000001FFu:0x010000FFu;
++            u32 keep=0;
++            if (fill) {
++                for (u32 i=0;i<32;i++) {
++                    u32 p=pixels[i];
++                    if (side && x+i>=r.x0 && x+i<r.x1) {
++                        if (p==black || p==white) { pixels[i]=p==black?0:0xffffff00u; dirty=1; }
++                        continue;
++                    }
++                    if (!p || p==0xFFFFFF00u) {
++                        pixels[i]=p?white:black;
++                        keep=dirty=1;
++                    } else if (p==black || p==white) keep=1;
++                    else if (!(p&255u)) other=1;
++                }
++            } else {
++                for (u32 i=0;i<32;i++) {
++                    u32 p=pixels[i];
++                    if (p==black || p==white) {
++                        pixels[i]=(p==black)?0u:0xFFFFFF00u;
++                        dirty=1;
++                    }
++                }
++            }
++            *map=(*map&~(3u<<shift)) | ((keep?id:0u)<<shift);
++            visible|=keep;
++        }
++        live|=bits[0]|bits[1];
++        if (dirty) {dcache_clean(row,w*4);changed=1;}
++    }
++    masks[slot].count=!!live;
++    if (show) {
++        if (other) bars.zero_alpha++;
++        if (changed) bars.refilled++;
++        else if (visible) bars.retained++;
++    }
++    return visible;
++}
++
++static int back_for(u32 surface,u32 *back,u32 dm,u32 h)
++{
++    return mask_target(G100D_UI_LCD_MGR_RAM,surface,back,h) ||
++           (dm && mask_target(G100D_UI_EVF_MGR_RAM,surface,back,h));
++}
++
++static __attribute__((noinline)) void bars_present(u32 surface)
++{
++    u32 owner=bars.active;
++    if (!owner && !mask_dirty) return;
++    u32 dm=g100d_disp_mode(), back=0;
++    if (dm!=0 && dm!=1 && dm!=12) return;
++    u32 h=g100d_mode_total_h(dm), w=dm?1024u:960u;
++    if (!back_for(surface,&back,dm,h)) return;
++    u32 hit=4,empty=4;
++    for (u32 i=0;i<4;i++) {
++        if (masks[i].fb==back) hit=i;
++        if (!masks[i].count) empty=i;
++    }
++    if (hit==4) hit=empty;
++    if (hit==4) {bars.dropped++;return;}
++    if (!owner && !masks[hit].count) return;
++    if (!display_ready(surface)) {bars.sync_fail++;return;}
++    bars.synced++;
++    u32 checked=0;
++    if (dm!=g100d_disp_mode() || !back_for(surface,&checked,dm,h) || checked!=back) {
++        bars.missed++;
++        return;
++    }
++    if (masks[hit].fb!=back) {
++        /* The linker reserves NOLOAD memory for the maps. */
++        for (u32 i=0;i<768;i++) owned[hit][i][0]=owned[hit][i][1]=0;
++        masks[hit].fb=back;
++    }
++    int show=owner && owner==bars.active && pb_diag.mode==3 &&
++             !g_state.menu_open && !g_lease_used && !p_recording();
++    u32 visible=update_mask((u32 *)back,hit,w,h,show);
++    if (show && (owner!=bars.active || pb_diag.mode!=3))
++        update_mask((u32 *)back,hit,w,h,0);
++    else if (show && visible) {bars.painted++;bars.display=dm;}
++    mask_dirty=masks[0].count|masks[1].count|masks[2].count|masks[3].count;
++}
++
++static void frame_preview(u32 surface) {
++    u32 dm=g100d_disp_mode(),addr=0;
++    if(dm!=0 && dm!=1 && dm!=12)return;
++    u32 h=g100d_mode_total_h(dm);
++    if(back_for(surface,&addr,dm,h)) live_guide((u32 *)addr,dm?1024:960,h);
++}
+--- a/developer/src/entry.S
++++ b/developer/src/entry.S
+@@ -45,19 +45,19 @@
+     .thumb_func
+     .global disp_swap_tramp
+ disp_swap_tramp:
+-    push {r4, r5, lr}
++    push {r4, r5, r6, lr}
+     mov r4, r0
+     mov r5, r1
+     bl disp_swap_should_freeze
+     cbz r0, 1f
+     movs r0, #1
+-    pop {r4, r5, pc}
++    pop {r4, r5, r6, pc}
+ 1:
+     mov r0, r4
+     mov r1, r5
+     ldr r12, orig_disp_swap
+     blx r12
+-    pop {r4, r5, pc}
++    pop {r4, r5, r6, pc}
+ 
+     /* Trampoline 4: 0x04C02520 (bl #0x31931A -> bl disp_vis_tramp).
+      * Masks overlay planes A/B/C (level gauge, AF box, histogram) while NOVA menu is open!

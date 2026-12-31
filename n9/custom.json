@@ -1,0 +1,17 @@
+{
+  "image": "c0ec430ed994db636e008ae601038b180fec0d6e1e443893d63b3cdbb41d5235",
+  "size": 65,
+  "metadata": {
+    "ID": "Travel.Sunset-1",
+    "NAME": "海边日落",
+    "GROUP": "我的旅行",
+    "ORDER": "1",
+    "BASE": "CAMERA",
+    "OPACITY": "65",
+    "AUTHOR": "作者甲",
+    "VERSION": "v2.0",
+    "DESC": "日落时刻，保留暖色。"
+  },
+  "bytes": 6519697,
+  "all_nodes_exact": true
+}

@@ -72,6 +72,10 @@ def assemble(work, args):
     snapshot(args.port,port,args.commit,'developer','dist','LICENSE','THIRD_PARTY_NOTICES.md')
     snapshot(args.core,work/'nova-main',CONFIG['core'],'developer/src')
     bridge, version, pack = prepare(port)
+    if version != "V0.914" or args.commit != CONFIG["tested"]:
+        raise ValueError("Multi M1 N9 requires the tested V0.914 snapshot in upstream.json")
+    subprocess.run(["git", "apply", "--whitespace=nowarn", str(ROOT/"n9/multi-m1-n9.patch")],
+                   cwd=port, check=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(port.parent)})
     env = {**os.environ,'NOVA_PACK':str(pack),'PYTHONUTF8':'1'}
     def run(*command):
         subprocess.run([sys.executable,'-B','-u',*map(str,command)],cwd=bridge,env=env,check=True)
@@ -83,19 +87,24 @@ def assemble(work, args):
     for name in ('G100DLDR.BIN','NOVALUTS.BIN','NOVAUI.BIN'):
         shutil.copy2(build/name,sd/name)
     run('verify.py',sd,pack)
+    # Run the original compatibility suite on ordinary CUBs first. Then build
+    # and read back the two optimized lattices through the same ARM executable.
+    run(ROOT/'n9/verify_n9.py', bridge, sd)
     files = {p.relative_to(sd).as_posix():digest(p) for p in sorted(sd.rglob('*')) if p.is_file()}
     assert len(files) == 25
     assert len(list((sd/'LUTS').glob('*.CUB'))) == 11
     assert len(list((sd/'LUTCACHE').glob('*.NLP'))) == 11
     assert all(p.stat().st_size == 2048 for p in (sd/'LUTCACHE').glob('*.NLP'))
-    assert f'{version} S9 F175C LB UI2'.encode() in (sd/'G100DLDR.BIN').read_bytes()
+    assert f'{version} S9 F175C LB UI2 Multi M1 N9'.encode() in (sd/'G100DLDR.BIN').read_bytes()
     assert set(files) == {'G100DLDR.BIN','NOVALUTS.BIN','NOVAUI.BIN'} | {
         'LUTS/'+p.name for p in (sd/'LUTS').glob('*.CUB')} | {
         'LUTCACHE/'+p.stem+'.NLP' for p in (sd/'LUTS').glob('*.CUB')}
     for f in ('LICENSE','THIRD_PARTY_NOTICES.md'):
         shutil.copy2(port/f,stage/f)
     shutil.copytree(port/'developer/licenses',stage/'developer/licenses')
-    for f in ('README.md','docs/header.txt','docs/external-luts.md','docs/ui-bank.md',
+    for f in ('README.md','n9/README.md','n9/fit.json','n9/field.json','n9/matrix.json','n9/custom.json',
+              'studio/Gate-LICENSE.txt','studio/Gate-NOTICES.md','studio/使用说明.txt',
+              'docs/studio.png','docs/multi-m1.md','docs/header.txt','docs/external-luts.md','docs/ui-bank.md',
               'docs/background.md','tools/lut_card.py','tools/make_background.ps1'):
         (stage/f).parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(ROOT/f,stage/f)

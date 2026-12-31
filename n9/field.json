@@ -1,0 +1,27 @@
+{
+  "image": "c0ec430ed994db636e008ae601038b180fec0d6e1e443893d63b3cdbb41d5235",
+  "ui": {
+    "controls": [
+      12,
+      12
+    ],
+    "hidden": [
+      12,
+      12
+    ],
+    "return": [
+      8,
+      8
+    ],
+    "stats": {
+      "F": 33,
+      "W": 0,
+      "C": 24,
+      "K": 9,
+      "I": 0,
+      "U": 0
+    }
+  },
+  "overlay_sample": "P1002056.MP4",
+  "compared": 405
+}
